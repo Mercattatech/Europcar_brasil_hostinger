@@ -664,6 +664,14 @@ function VehiclesContent() {
       const catList: any[] = Array.isArray(rawCatList) ? rawCatList : rawCatList ? [rawCatList] : [];
 
       const acrissCodes = catList
+        .filter((c: any) => {
+          const a = c.$ || c;
+          const status = String(a.carCategoryStatusCode || a.statusCode || '').trim().toUpperCase();
+          const available = String(a.available ?? '').trim().toUpperCase();
+          if (status === 'U') return false;
+          if (available === 'N' || available === 'FALSE') return false;
+          return true;
+        })
         .map((c: any) => (c.$ ? c.$.carCategoryCode : c.carCategoryCode))
         .filter(Boolean);
 
@@ -785,7 +793,9 @@ function VehiclesContent() {
             if (!attrs.carCategoryCode || !attrs.totalRateEstimate) continue;
             // ── Filtro de segurança: categoria DEVE constar nas categorias operadas pela estação ──
             if (acrissCodes.length > 0 && !acrissCodes.includes(attrs.carCategoryCode)) continue;
-            if (attrs.statusCode === 'U') continue; // U = Unavailable
+            const rateStatus = String(attrs.carCategoryStatusCode || attrs.statusCode || '').trim().toUpperCase();
+            const rateAvailable = String(attrs.available ?? '').trim().toUpperCase();
+            if (rateStatus === 'U' || rateAvailable === 'N' || rateAvailable === 'FALSE') continue; // U = Unavailable
             const linksRaw = r.links?.link || [];
             const linksArr: any[] = Array.isArray(linksRaw) ? linksRaw : [linksRaw];
             const carvisual = linksArr.find((l: any) => (l.$ || l).id === "carvisual");

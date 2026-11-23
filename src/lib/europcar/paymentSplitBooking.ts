@@ -12,7 +12,7 @@
  * Só se aplica quando o Step 3 gerou bookingData.paymentSplit (tarifas ETO).
  * POA (pagar no balcão / pré-pago EXO) segue o fluxo antigo.
  */
-import { computePaymentSplit, formatBRL, AMOUNT_TOLERANCE, type PaymentSplit } from '@/lib/europcar/paymentSplit';
+import { computePaymentSplit, formatBRL, AMOUNT_TOLERANCE, round2, type PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { isZeroExcessBooking } from '@/lib/europcar/protectionSummary';
 
 export function resolveBookedPaymentSplit(params: {
