@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/authOptions';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
 
 export const dynamic = 'force-dynamic';
 
@@ -78,13 +79,22 @@ export async function POST(req: Request) {
     const cleanCarCategory = String(carCategory).trim().toUpperCase();
     const cleanResNumber = resNumber && typeof resNumber === 'string' && resNumber.trim() ? resNumber.trim() : null;
 
-    if (cleanPickupDate.length !== 8 || cleanReturnDate.length !== 8) {
-      return NextResponse.json({ error: 'Datas devem estar no formato YYYYMMDD ou YYYY-MM-DD.' }, { status: 400 });
+    if (!isValidXRSDate(cleanPickupDate) || !isValidXRSDate(cleanReturnDate) || !isValidXRSTime(cleanPickupTime) || !isValidXRSTime(cleanReturnTime)) {
+      return NextResponse.json({ error: 'Datas ou horários inválidos (use YYYYMMDD e HHMM).' }, { status: 400 });
+    }
+    if (!isValidXRSStation(cleanPickupStation) || !isValidXRSStation(cleanReturnStation)) {
+      return NextResponse.json({ error: 'Código de estação inválido (use o código oficial Europcar, ex.: GRUO02, LIST01).' }, { status: 400 });
+    }
+    if (!isValidXRSCategory(cleanCarCategory)) {
+      return NextResponse.json({ error: 'Categoria ACRISS inválida (deve ter 4 caracteres, ex.: ECMR).' }, { status: 400 });
     }
 
     // Cálculo do valor em centavos
     const numAmountBRL = parseFloat(String(amountBRL || 0)) || 0;
     const amountInCents = Math.round(numAmountBRL * 100);
+    if (amountInCents <= 0 && !cleanResNumber) {
+      return NextResponse.json({ error: 'O valor da reserva deve ser maior que zero.' }, { status: 400 });
+    }
 
     // Resolução de status inicial
     let finalStatus = explicitStatus;

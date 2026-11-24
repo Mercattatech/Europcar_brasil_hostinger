@@ -26,6 +26,19 @@ const nextConfig = {
   async headers() {
     return [
       {
+        source: '/painel/:path*',
+        headers: [
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' },
+          { key: 'Cache-Control', value: 'no-store, max-age=0' },
+        ],
+      },
+      {
+        source: '/api/:path*',
+        headers: [
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' },
+        ],
+      },
+      {
         source: '/(.*)',
         headers: [
           // Impede que o site seja embutido em iframes de outros domínios (clickjacking)

@@ -22,3 +22,14 @@ export function isValidXRSDate(value: unknown): value is string {
 export function isValidXRSTime(value: unknown): value is string {
   return typeof value === 'string' && TIME_RE.test(value);
 }
+
+const STATION_RE = /^[A-Z0-9]{5,8}$/; // Ex.: GRUO02, LIST01, FCOT01, MXPT01, OPOST01
+const CATEGORY_RE = /^[A-Z0-9]{4}$/;  // ACRISS 4 chars (ex.: ECMR, CDMR, LVAR)
+
+export function isValidXRSStation(value: unknown): value is string {
+  return typeof value === 'string' && STATION_RE.test(value.trim().toUpperCase());
+}
+
+export function isValidXRSCategory(value: unknown): value is string {
+  return typeof value === 'string' && CATEGORY_RE.test(value.trim().toUpperCase());
+}

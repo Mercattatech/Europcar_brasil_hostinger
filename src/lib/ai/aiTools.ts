@@ -1167,24 +1167,84 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
       const hours = Math.max(1, args.hours || 48);
       const since = new Date(Date.now() - hours * 60 * 60 * 1000);
 
-      const events = await prisma.transactionRejectionLog.findMany({
-        where: {
-          createdAt: { gte: since },
-          returnCodeNormalized: { in: ['GT', 'GK', 'GF', 'GD', 'GA', 'FG'] }
-        },
-        select: {
-          returnCodeNormalized: true,
-          amount: true,
-          createdAt: true
-        }
-      });
+      const CREDENTIAL_AND_3DS_CODES = ['83', '132', '401', 'HTTP_401', 'MPI900', 'BP901', '10001', 'GET_TOKEN_HTTP_ERROR', 'NO_ACCESS_TOKEN'];
+      const MONITORED_CODES = ['GT', 'GK', 'GF', 'GD', 'GA', 'FG', ...CREDENTIAL_AND_3DS_CODES];
 
-      const gtCount = events.filter(e => e.returnCodeNormalized === 'GT').length;
-      const gkCount = events.filter(e => e.returnCodeNormalized === 'GK').length;
-      const gfCount = events.filter(e => e.returnCodeNormalized === 'GF').length;
-      const gdCount = events.filter(e => e.returnCodeNormalized === 'GD').length;
-      const gaCount = events.filter(e => e.returnCodeNormalized === 'GA').length;
-      const fgCount = events.filter(e => e.returnCodeNormalized === 'FG').length;
+      const [events, unknownEventsCount, suspiciousLogsCount, recentReservations] = await Promise.all([
+        prisma.transactionRejectionLog.findMany({
+          where: {
+            createdAt: { gte: since },
+            returnCodeNormalized: { in: MONITORED_CODES },
+          },
+          select: {
+            returnCodeNormalized: true,
+            amount: true,
+            createdAt: true,
+          },
+        }),
+        prisma.transactionRejectionLog.count({
+          where: {
+            createdAt: { gte: since },
+            rejectionCategory: 'UNKNOWN_CODE',
+          },
+        }),
+        prisma.logCielo.count({
+          where: {
+            createdAt: { gte: since },
+            OR: [
+              { payload: { contains: '../' } },
+              { payload: { contains: '..\\' } },
+              { payload: { contains: '%2e%2e', mode: 'insensitive' } },
+              { endpoint: { contains: '../' } },
+            ],
+          },
+        }),
+        prisma.localReservation.findMany({
+          where: { createdAt: { gte: since } },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            resNumber: true,
+            merchantOrderId: true,
+            amountInCents: true,
+            status: true,
+            customerData: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+
+      const countBy = (code: string) => events.filter(e => e.returnCodeNormalized === code).length;
+      const gtCount = countBy('GT');
+      const gkCount = countBy('GK');
+      const gfCount = countBy('GF');
+      const gdCount = countBy('GD');
+      const gaCount = countBy('GA');
+      const fgCount = countBy('FG');
+      const credCount = events.filter(e => ['83', '132', '401', 'HTTP_401', 'MPI900', 'GET_TOKEN_HTTP_ERROR', 'NO_ACCESS_TOKEN'].includes(e.returnCodeNormalized || '')).length;
+      const centinelCount = events.filter(e => ['10001', 'BP901'].includes(e.returnCodeNormalized || '')).length;
+
+      // Análise de anomalias em reservas (R$ 0 / <= R$ 10, método UNKNOWN, estação inválida e rajadas < 10s)
+      let lowValueOrZeroCount = 0;
+      let unknownPaymentCount = 0;
+      let burstPairsCount = 0;
+
+      for (let i = 0; i < recentReservations.length; i++) {
+        const r = recentReservations[i];
+        const cents = r.amountInCents || 0;
+        let pm = 'UNKNOWN';
+        try {
+          const cd = typeof r.customerData === 'string' ? JSON.parse(r.customerData) : (r.customerData || {});
+          pm = String(cd.paymentMethod || 'UNKNOWN').toUpperCase();
+        } catch {}
+
+        if (cents <= 1000 && r.status !== 'CANCELLED') lowValueOrZeroCount++;
+        if (pm === 'UNKNOWN') unknownPaymentCount++;
+
+        if (i > 0) {
+          const diffMs = r.createdAt.getTime() - recentReservations[i - 1].createdAt.getTime();
+          if (diffMs >= 0 && diffMs < 10_000) burstPairsCount++;
+        }
+      }
 
       const alerts: string[] = [];
       if (gtCount > 0) {
@@ -1193,11 +1253,29 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
       if (gkCount > 0) {
         alerts.push(`🚨 CRÍTICO: ${gkCount} bloqueio(s) temporário(s) de segurança ativo(s) pós-ataque (Código GK).`);
       }
+      if (suspiciousLogsCount > 0) {
+        alerts.push(`🚨 CRÍTICO: ${suspiciousLogsCount} evento(s) com padrão de Path Traversal ("../") detectado(s) em LogCielo!`);
+      }
+      if (credCount > 0) {
+        alerts.push(`🚨 CRÍTICO: ${credCount} falha(s) de credencial Cielo/MPI (códigos 83/132/401/MPI900) nas últimas ${hours}h!`);
+      }
+      if (unknownPaymentCount > 0 || lowValueOrZeroCount > 0) {
+        alerts.push(`⚠️ ALTA PRIORIDADE: ${lowValueOrZeroCount} reserva(s) ativas com valor <= R$ 10,00 e ${unknownPaymentCount} reserva(s) com pagamento UNKNOWN.`);
+      }
+      if (burstPairsCount >= 3) {
+        alerts.push(`⚠️ ALTA PRIORIDADE: Rajada anômala detectada (${burstPairsCount} reservas criadas com menos de 10s de intervalo).`);
+      }
+      if (centinelCount > 0) {
+        alerts.push(`⚠️ ALTA PRIORIDADE: ${centinelCount} erro(s) de inicialização Centinel 3DS (10001/BP901) — verificar integridade do 3DS.`);
+      }
       if (gfCount > 0) {
         alerts.push(`⚠️ ALTA PRIORIDADE: ${gfCount} recusa(s) por IP do servidor não liberado na Cielo (Código GF). Requer liberação no portal Cielo.`);
       }
       if (gdCount > 0) {
         alerts.push(`⚠️ ALTA PRIORIDADE: ${gdCount} recusa(s) por problema de cadastro/filiação do estabelecimento (Código GD).`);
+      }
+      if (unknownEventsCount > 0) {
+        alerts.push(`ℹ️ AVISO: ${unknownEventsCount} evento(s) com código ainda não mapeado (UNKNOWN_CODE) registrados no período.`);
       }
       if (gaCount > 0) {
         alerts.push(`ℹ️ AVISO: ${gaCount} retenção(ões) preventiva(s) pelo Lynx Online (Código GA).`);
@@ -1206,12 +1284,31 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
         alerts.push(`ℹ️ INFO: ${fgCount} recusa(s) de cartões AmEx (Código FG).`);
       }
 
+      const isCritical = gtCount > 0 || gkCount > 0 || suspiciousLogsCount > 0 || credCount > 0;
+      const isHigh = gfCount > 0 || gdCount > 0 || centinelCount > 0 || unknownPaymentCount > 0 || lowValueOrZeroCount > 0 || burstPairsCount >= 3;
+
       return {
-        statusSeguranca: (gtCount > 0 || gkCount > 0) ? 'CRÍTICO' : (gfCount > 0 || gdCount > 0) ? 'ALTA_PRIORIDADE' : 'OPERACIONAL_NORMAL',
+        statusSeguranca: isCritical ? 'CRÍTICO' : isHigh ? 'ALTA_PRIORIDADE' : 'OPERACIONAL_NORMAL',
         janelaHoras: hours,
         totalEventosEspeciais: events.length,
-        detalhesPorCodigo: { GT: gtCount, GK: gkCount, GF: gfCount, GD: gdCount, GA: gaCount, FG: fgCount },
-        alertasAtivos: alerts.length > 0 ? alerts : ['Nenhum incidente crítico ou bloqueio detectado na janela analisada.']
+        detalhesPorCodigo: {
+          GT: gtCount,
+          GK: gkCount,
+          GF: gfCount,
+          GD: gdCount,
+          GA: gaCount,
+          FG: fgCount,
+          CREDENCIAIS_MPI: credCount,
+          CENTINEL_3DS: centinelCount,
+          UNKNOWN_CODE: unknownEventsCount,
+        },
+        anomaliasMonitoradas: {
+          pathTraversalLogs: suspiciousLogsCount,
+          reservasValorBaixoOuZeroAtivas: lowValueOrZeroCount,
+          reservasPagamentoUnknown: unknownPaymentCount,
+          intervalosRajadaMenos10s: burstPairsCount,
+        },
+        alertasAtivos: alerts.length > 0 ? alerts : ['Nenhum incidente crítico ou anomalia detectada na janela analisada.'],
       };
     }
 

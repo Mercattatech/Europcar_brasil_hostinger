@@ -1,17 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 
 /**
  * GoogleTags — Componente que injeta Google Analytics, GTM e scripts
  * customizados no <head> e <body> do site.
  * Carrega as configurações do banco via API pública.
+ * NUNCA carrega em rotas administrativas (/painel) para não expor rotas internas no GA4 público.
  */
 export default function GoogleTags() {
    const [loaded, setLoaded] = useState(false);
+   const pathname = usePathname();
+   const isAdminRoute = pathname?.startsWith("/painel");
 
    useEffect(() => {
-      if (loaded) return;
+      if (loaded || isAdminRoute) return;
 
       const loadTags = async () => {
          try {
@@ -124,7 +128,7 @@ export default function GoogleTags() {
       };
 
       loadTags();
-   }, [loaded]);
+   }, [loaded, isAdminRoute]);
 
    return null;
 }

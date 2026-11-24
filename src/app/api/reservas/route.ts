@@ -14,8 +14,31 @@ import { buildPricingSnapshot, readEtoMarkupPercent, isEtoContract, type Pricing
 import { resolveBookedPaymentSplit } from '@/lib/europcar/paymentSplitBooking';
 import type { PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { getActor, validatePaymentLinkForSale, registerSellerSale } from '@/lib/sellers';
+import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
 
 export const dynamic = 'force-dynamic';
+
+const VALID_PAYMENT_METHODS = new Set(['PIX', 'CREDIT', 'BALCAO', 'VOUCHER']);
+const CLIENT_ORDER_ID_RE = /^ORD\d{10,16}$/;
+const MIN_ONLINE_PAYMENT_CENTS_PROD = 2000; // R$ 20,00 — bloqueia probes de centavos (R$ 0,01 / R$ 1,12) em produção
+
+// Anti-burst rate limit por IP (máx. 5 tentativas de criação de reserva por minuto)
+const reservationIpBuckets = new Map<string, { count: number; resetAt: number }>();
+function checkReservationRateLimit(ip: string): boolean {
+   if (!ip || ip === 'Desconhecido') return true;
+   const now = Date.now();
+   if (reservationIpBuckets.size > 2000) {
+      for (const [k, v] of reservationIpBuckets) if (v.resetAt <= now) reservationIpBuckets.delete(k);
+   }
+   const cur = reservationIpBuckets.get(ip);
+   if (!cur || cur.resetAt <= now) {
+      reservationIpBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      return true;
+   }
+   if (cur.count >= 5) return false;
+   cur.count += 1;
+   return true;
+}
 
 export async function POST(request: Request) {
    let customerEmail = '';
@@ -49,19 +72,77 @@ export async function POST(request: Request) {
       }
 
       const forwardedFor = request.headers.get("x-forwarded-for");
-      const ip = forwardedFor ? forwardedFor.split(',')[0] : 'Desconhecido';
+      const ip = (forwardedFor ? forwardedFor.split(',')[0] : 'Desconhecido').trim();
+
+      if (!checkReservationRateLimit(ip)) {
+        console.warn(`[reservas] ⛔ Rate limit atingido para IP ${ip}`);
+        return NextResponse.json({ error: 'Muitas tentativas em sequência. Aguarde 1 minuto e tente novamente.' }, { status: 429 });
+      }
+
+      // Validação estrita do método de pagamento (impede "UNKNOWN" ou gravação sem fluxo válido)
+      const rawMethod = String(paymentData?.method || '').trim().toUpperCase();
+      if (!VALID_PAYMENT_METHODS.has(rawMethod)) {
+        return NextResponse.json({ error: 'Método de pagamento inválido.' }, { status: 400 });
+      }
+      if (rawMethod === 'VOUCHER' && !sellerActor?.isAdmin) {
+        return NextResponse.json({ error: 'Emissão por voucher restrita a administradores.' }, { status: 403 });
+      }
+      paymentData.method = rawMethod;
+
+      // Validação estrita de estação, categoria, datas, rateId e dados mínimos do condutor
+      const reqCar = bookingData?.car || {};
+      const reqCategory = String(reqCar.carCategoryCode || reqCar.category || bookingData?.carCategory || '').trim().toUpperCase();
+      const reqPickupStation = String(bookingData?.pickupStation || bookingData?.pickupLocation || '').trim().toUpperCase();
+      const reqReturnStation = String(bookingData?.returnStation || bookingData?.returnLocation || reqPickupStation).trim().toUpperCase();
+      const reqPickupDate = String(bookingData?.pickupDate || '').trim();
+      const reqReturnDate = String(bookingData?.returnDate || '').trim();
+      const reqPickupTime = String(bookingData?.pickupTime || '1000').trim();
+      const reqReturnTime = String(bookingData?.returnTime || '1000').trim();
+      const reqRateId = String(reqCar.rateId || reqCar.$?.rateId || bookingData?.rateId || '').trim();
+
+      if (!isValidXRSStation(reqPickupStation) || !isValidXRSStation(reqReturnStation)) {
+        return NextResponse.json({ error: 'Código de estação inválido.' }, { status: 400 });
+      }
+      if (!isValidXRSCategory(reqCategory) || !reqRateId) {
+        return NextResponse.json({ error: 'Categoria do veículo ou tarifa (rateId) inválida.' }, { status: 400 });
+      }
+      if (!isValidXRSDate(reqPickupDate) || !isValidXRSDate(reqReturnDate) || !isValidXRSTime(reqPickupTime) || !isValidXRSTime(reqReturnTime)) {
+        return NextResponse.json({ error: 'Datas ou horários de locação inválidos.' }, { status: 400 });
+      }
+      if (!customerData?.nome?.trim() || !customerData?.sobrenome?.trim() || !String(customerData?.email || '').includes('@')) {
+        return NextResponse.json({ error: 'Nome, sobrenome e e-mail válido do condutor são obrigatórios.' }, { status: 400 });
+      }
+
+      const rawAmountCents = Number(paymentData?.amountInCents);
+      if (!Number.isFinite(rawAmountCents) || Math.round(rawAmountCents) <= 0) {
+        return NextResponse.json({ error: 'Valor da reserva inválido (não pode ser R$ 0,00).' }, { status: 400 });
+      }
+      paymentData.amountInCents = Math.round(rawAmountCents);
+
       const session = await getServerSession(authOptions);
       const username = session?.user?.name || session?.user?.email || 'Visitante/Deslogado';
       const logOrigem = `Usuário: ${username} | IP: ${ip}`;
 
       // Cartão de crédito autentica o 3DS no cliente ANTES de chamar esta rota, usando um
-      // MerchantOrderId próprio (bpmpi_ordernumber). Reaproveita o mesmo valor na cobrança
-      // Cielo — se vierem diferentes, o banco emissor pode recusar por inconsistência entre
-      // a autenticação e a venda. Sanitiza para não injetar valor arbitrário no payload Cielo/XRS.
-      const clientOrderId = typeof paymentData?.merchantOrderId === 'string'
-        ? paymentData.merchantOrderId.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)
-        : '';
-      const merchantOrderId = clientOrderId || ("ORD" + Date.now());
+      // MerchantOrderId próprio (bpmpi_ordernumber). Exige formato oficial ^ORD\d{10,16}$ e
+      // bloqueia replay/tampering case-insensitive (ex.: "ord...", "0ORD...", "ORDPROBE...").
+      let merchantOrderId = "ORD" + Date.now();
+      if (paymentData?.merchantOrderId !== undefined && paymentData?.merchantOrderId !== null && String(paymentData.merchantOrderId).trim() !== '') {
+        const rawClientOrderId = String(paymentData.merchantOrderId).trim();
+        if (!CLIENT_ORDER_ID_RE.test(rawClientOrderId)) {
+          console.warn(`[reservas] ⛔ MerchantOrderId fora do padrão bloqueado: "${rawClientOrderId}" | IP: ${ip}`);
+          return NextResponse.json({ error: 'Identificador de pedido (OrderId) inválido.' }, { status: 400 });
+        }
+        const existingOrder = await prisma.localReservation.findFirst({
+          where: { merchantOrderId: { equals: rawClientOrderId, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existingOrder) {
+          console.warn(`[reservas] ⛔ Replay de MerchantOrderId bloqueado: "${rawClientOrderId}" | IP: ${ip}`);
+          return NextResponse.json({ error: 'Este pedido já foi processado. Atualize a página para gerar um novo pedido.' }, { status: 409 });
+        }
+        merchantOrderId = rawClientOrderId;
+      }
       
       try {
         cieloConfig = await prisma.cieloConfig.findFirst();
@@ -165,6 +246,12 @@ export async function POST(request: Request) {
       // CRITICAL: força coerção explícita de boolean para isSandbox
       // Evita bugs onde raw SQL retorna tipo inesperado ou migration não rodou
       isSandboxMode = cieloConfig?.isSandbox === true;
+
+      // Em produção, bloqueia probes de centavos (R$ 0,01 / R$ 1,12) em pagamentos online
+      if ((paymentData.method === 'PIX' || paymentData.method === 'CREDIT') && !isSandboxMode && paymentData.amountInCents < MIN_ONLINE_PAYMENT_CENTS_PROD) {
+        console.warn(`[reservas] ⛔ Valor online abaixo do piso bloqueado em produção: ${paymentData.amountInCents} centavos | IP: ${ip}`);
+        return NextResponse.json({ error: 'Valor da transação abaixo do mínimo permitido.' }, { status: 400 });
+      }
       
       const CIELO_API_URL = isSandboxMode
           ? "https://apisandbox.cieloecommerce.cielo.com.br/1/sales/"
@@ -886,7 +973,16 @@ export async function POST(request: Request) {
 
       }
 
-      // 3. Salvar no Banco de Dados local
+      // 3. Salvar no Banco de Dados local (somente se houve resNumber real do XRS ou QR Code PIX válido)
+      if (!paymentApproved && paymentData.method !== 'PIX') {
+        throw new Error('Pagamento não aprovado para prosseguir com a reserva.');
+      }
+      if (paymentData.method !== 'PIX' && !resNumber) {
+        throw new Error('Reserva não confirmada pelo sistema Europcar XRS.');
+      }
+      if (paymentData.method === 'PIX' && !pixData?.qrCodeString) {
+        throw new Error('QR Code PIX não gerado pela operadora.');
+      }
       const { creditCard: _cc, cvv: _cvv, cardNumber: _cn, ...safeCustomerData } = customerData as any;
       const cardLastFour = paymentData.creditCard?.number
         ? '**** **** **** ' + String(paymentData.creditCard.number.replace(/\D/g, '')).slice(-4)
