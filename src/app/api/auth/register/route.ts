@@ -47,6 +47,15 @@ function buildWelcomeHtml(name: string) {
 }
 
 export async function POST(req: Request) {
+  // Bloqueio emergencial do cadastro público (clientes continuam comprando normalmente sem login no checkout;
+  // a conta do cliente é criada automaticamente após a confirmação real da reserva).
+  if (process.env.ENABLE_PUBLIC_REGISTER !== "true") {
+    return NextResponse.json(
+      { error: "O cadastro avulso está temporariamente desativado. Você pode concluir sua reserva normalmente sem precisar criar conta antes." },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await req.json();
     const name = String(body.name || "").trim();

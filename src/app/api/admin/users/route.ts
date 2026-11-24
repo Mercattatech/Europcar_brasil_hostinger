@@ -6,10 +6,27 @@ import { isSellerRole, normalizeUserRole } from '@/lib/sellerCommission';
 
 export const dynamic = 'force-dynamic';
 
+const SAFE_USER_SELECT = {
+   id: true,
+   name: true,
+   email: true,
+   role: true,
+   status: true,
+   phone: true,
+   city: true,
+   cpf: true,
+   commissionType: true,
+   commissionValue: true,
+   pixKey: true,
+   sellerNotes: true,
+   createdAt: true,
+   updatedAt: true,
+} as const;
+
 export async function GET() {
    try {
       if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      const users = await prisma.user.findMany({ orderBy: { createdAt: 'desc' } });
+      const users = await prisma.user.findMany({ select: SAFE_USER_SELECT, orderBy: { createdAt: 'desc' } });
       return NextResponse.json(users);
    } catch (error) {
       return NextResponse.json({ error: 'Erro ao buscar' }, { status: 500 });

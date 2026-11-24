@@ -39,7 +39,10 @@ export async function GET() {
    }
 }
 
-// POST — Salva/atualiza as tags
+const GA_ID_RE = /^G-[A-Z0-9]{6,16}$/;
+const GTM_ID_RE = /^GTM-[A-Z0-9]{5,12}$/;
+
+// POST — Salva/atualiza as tags (com validação estrita anti-injeção de scripts)
 export async function POST(request: Request) {
    if (!(await checkAdmin())) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -48,18 +51,30 @@ export async function POST(request: Request) {
    try {
       const body = await request.json();
 
-      // Salvar cada tag como ContentBlock
-      const updates = [];
-      for (const [field, dbKey] of Object.entries(TAG_KEYS)) {
-         const value = body[dbKey] !== undefined ? body[dbKey] : (body[field] || '');
-         updates.push(
-            prisma.contentBlock.upsert({
-               where: { key: dbKey },
-               update: { value_ptBR: String(value) },
-               create: { key: dbKey, value_ptBR: String(value) },
-            })
-         );
+      const rawGa = String(body.google_analytics_id ?? body.googleAnalyticsId ?? '').trim();
+      const rawGtm = String(body.google_tag_manager_id ?? body.gtmId ?? '').trim();
+
+      if (rawGa && !GA_ID_RE.test(rawGa)) {
+         return NextResponse.json({ error: 'Google Analytics ID inválido (formato esperado: G-XXXXXXXXXX).' }, { status: 400 });
       }
+      if (rawGtm && !GTM_ID_RE.test(rawGtm)) {
+         return NextResponse.json({ error: 'Google Tag Manager ID inválido (formato esperado: GTM-XXXXXXX).' }, { status: 400 });
+      }
+
+      const safeValues: Record<string, string> = {
+         google_analytics_id: rawGa,
+         google_tag_manager_id: rawGtm,
+         custom_head_scripts: '',
+         custom_body_scripts: '',
+      };
+
+      const updates = Object.values(TAG_KEYS).map((dbKey) =>
+         prisma.contentBlock.upsert({
+            where: { key: dbKey },
+            update: { value_ptBR: safeValues[dbKey] ?? '' },
+            create: { key: dbKey, value_ptBR: safeValues[dbKey] ?? '' },
+         })
+      );
 
       await Promise.all(updates);
 
