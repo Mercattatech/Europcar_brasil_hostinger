@@ -39,7 +39,6 @@ import AuthProvider from "@/components/auth/AuthProvider";
 import Footer from "@/components/Footer";
 import MaintenanceGuard from "@/components/MaintenanceGuard";
 import GoogleTags from "@/components/GoogleTags";
-import AIChatWidget from "@/components/chat/AIChatWidget";
 import CookieBanner from "@/components/CookieBanner";
 import { LanguageProvider } from "@/lib/i18n/LanguageContext";
 
@@ -57,7 +56,6 @@ export default function RootLayout({
             <GoogleTags />
             {children}
             <Footer />
-            <AIChatWidget />
             <CookieBanner />
           </LanguageProvider>
         </AuthProvider>

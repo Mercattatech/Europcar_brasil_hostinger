@@ -30,8 +30,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel/frota", label: "Fotos da Frota", icon: "🚗" },
       { href: "/painel/fidelidade", label: "Programas Fidelidade", icon: "✈️" },
    ] },
-   { id: "comunicacao", label: "Comunicação & IA", icon: "💬", items: [
-      { href: "/painel/agente-ia", label: "Agente de IA", icon: "🤖" },
+   { id: "comunicacao", label: "Comunicação", icon: "💬", items: [
       { href: "/painel/whatsapp", label: "WhatsApp Automático", icon: "📲" },
       { href: "/painel/config-email", label: "E-mails Automáticos", icon: "✉️" },
       { href: "/painel/resumo-email", label: "Resumo dos E-mails", icon: "📧" },
