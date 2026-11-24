@@ -14,7 +14,7 @@ import { buildPricingSnapshot, readEtoMarkupPercent, isEtoContract, type Pricing
 import { resolveBookedPaymentSplit } from '@/lib/europcar/paymentSplitBooking';
 import type { PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { getActor, validatePaymentLinkForSale, registerSellerSale } from '@/lib/sellers';
-import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
+import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory, isBlockedTestEmail, isFakePhone } from '@/lib/europcar/validate';
 
 export const dynamic = 'force-dynamic';
 
@@ -111,6 +111,14 @@ export async function POST(request: Request) {
       }
       if (!customerData?.nome?.trim() || !customerData?.sobrenome?.trim() || !String(customerData?.email || '').includes('@')) {
         return NextResponse.json({ error: 'Nome, sobrenome e e-mail válido do condutor são obrigatórios.' }, { status: 400 });
+      }
+      if (isBlockedTestEmail(customerData.email)) {
+        console.warn(`[reservas] ⛔ E-mail de teste/descartável bloqueado: "${customerData.email}" | IP: ${ip}`);
+        return NextResponse.json({ error: 'Por favor, informe um endereço de e-mail válido (domínios de teste ou temporários não são aceitos).' }, { status: 400 });
+      }
+      if (customerData?.telefone && isFakePhone(customerData.telefone)) {
+        console.warn(`[reservas] ⛔ Telefone fictício bloqueado: "${customerData.telefone}" | IP: ${ip}`);
+        return NextResponse.json({ error: 'Por favor, informe um número de telefone válido com DDD.' }, { status: 400 });
       }
 
       const rawAmountCents = Number(paymentData?.amountInCents);

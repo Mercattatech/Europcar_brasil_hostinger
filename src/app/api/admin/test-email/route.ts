@@ -9,11 +9,11 @@ import { sendTestEmail, sendTransactionalEmail } from '@/lib/emailService';
 
 /** Sample data for preview tests — realistic values for each variable */
 const SAMPLE_DATA: Record<string, string> = {
-  NOME: 'Matheus',
-  SOBRENOME: 'Conti',
-  EMAIL: 'matheus@grupomercatta.com.br',
-  TELEFONE: '+55 (14) 99118-5157',
-  CPF: '285.858.148-70',
+  NOME: 'Cliente',
+  SOBRENOME: 'Exemplo',
+  EMAIL: 'contato@europcar.com.br',
+  TELEFONE: '+55 (11) 98765-4321',
+  CPF: '000.000.000-00',
   NUMERO_RESERVA: '1207138395',
   VALOR: '€ 383,74 (≈ R$ 2.373,73)',
   VALOR_TOTAL: '€ 383,74 (≈ R$ 2.373,73)',

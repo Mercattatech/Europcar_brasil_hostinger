@@ -2080,9 +2080,23 @@ export default function PainelReservas() {
                                     <div className="font-black text-white text-base font-mono">{res.resNumber}</div>
                                  ) : (
                                     <div className="space-y-1">
-                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-600/40">
-                                          ✍️ Manual (Sem GW)
-                                       </span>
+                                       {parsed?.isManual || String(res.merchantOrderId || "").startsWith("MANUAL-") ? (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-600/40">
+                                             ✍️ Manual (Sem GW)
+                                          </span>
+                                       ) : res.status === "PENDING_PIX" ? (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-yellow-500/20 text-yellow-300 border border-yellow-600/40">
+                                             ⏳ Aguardando PIX
+                                          </span>
+                                       ) : parsed?.paymentMethod === "PIX" ? (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-gray-700/60 text-gray-300 border border-gray-600/50">
+                                             📱 PIX Não Pago
+                                          </span>
+                                       ) : (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-600/40">
+                                             ⚠️ Sem Nº GW
+                                          </span>
+                                       )}
                                     </div>
                                  )}
                                  <div className="text-[10px] text-gray-500 font-mono mt-0.5">{res.merchantOrderId}</div>

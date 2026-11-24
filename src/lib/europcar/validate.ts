@@ -33,3 +33,54 @@ export function isValidXRSStation(value: unknown): value is string {
 export function isValidXRSCategory(value: unknown): value is string {
   return typeof value === 'string' && CATEGORY_RE.test(value.trim().toUpperCase());
 }
+
+const BLOCKED_EMAIL_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'teste.com',
+  'localhost',
+  'invalid',
+  'mailinator.com',
+  'guerrillamail.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'yopmail.com',
+  'sharklasers.com',
+  'trashmail.com',
+]);
+
+/** Bloqueia domínios RFC 2606 / descartáveis / probes automatizados (ex.: @example.com, probe.*@). */
+export function isBlockedTestEmail(value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const clean = value.trim().toLowerCase();
+  const atIdx = clean.lastIndexOf('@');
+  if (atIdx <= 0 || atIdx === clean.length - 1) return true;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!domain.includes('.')) return true;
+  if (BLOCKED_EMAIL_DOMAINS.has(domain)) return true;
+  if (
+    domain.endsWith('.example') ||
+    domain.endsWith('.invalid') ||
+    domain.endsWith('.localhost') ||
+    domain.endsWith('.test')
+  ) {
+    return true;
+  }
+  if (/^(probe[._-]|teste?\.probe)/.test(local)) return true;
+  return false;
+}
+
+/** Detecta telefones claramente fictícios usados por robôs/probes (ex.: 11999990000, 00000000). */
+export function isFakePhone(value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const digits = value.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 16) return true;
+  const tail9 = digits.slice(-9);
+  const tail8 = digits.slice(-8);
+  if (tail9 === '999990000' || tail9 === '123456789' || tail8 === '12345678') return true;
+  if (/^(\d)\1{7}$/.test(tail8)) return true;
+  return false;
+}

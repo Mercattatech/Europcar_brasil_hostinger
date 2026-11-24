@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { sendTransactionalEmail } from "@/lib/emailService";
 import { isProtectedAdminEmail } from "@/lib/checkAdmin";
 import { escapeXml } from "@/lib/europcar/xmlEscape";
+import { isBlockedTestEmail } from "@/lib/europcar/validate";
 
 export const dynamic = 'force-dynamic';
 
@@ -61,8 +62,8 @@ export async function POST(req: Request) {
       return new NextResponse("A senha deve ter ao menos 6 caracteres", { status: 400 });
     }
 
-    if (isProtectedAdminEmail(email)) {
-      return new NextResponse("E-mail já está em uso", { status: 400 });
+    if (isProtectedAdminEmail(email) || isBlockedTestEmail(email)) {
+      return new NextResponse("Informe um endereço de e-mail válido", { status: 400 });
     }
 
     const exist = await prisma.user.findFirst({
