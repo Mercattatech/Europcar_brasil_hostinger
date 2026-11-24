@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/authOptions";
 import prisma from "@/lib/prisma";
+import { checkAdmin } from "@/lib/checkAdmin";
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
@@ -17,19 +16,8 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
-    const bypassEmails = ["grupomercatta@gmail.com", "matheus@grupomercatta.com.br", "matheusconti@gmail.com", "matheus@grupomercatta.com"];
-    
-    if (!session || !session.user || !session.user.email) {
+    if (!(await checkAdmin())) {
        return new NextResponse("Unauthorized", { status: 403 });
-    }
-    
-    if (!bypassEmails.includes(session.user.email)) {
-       const dbUser = await prisma.user.findUnique({ where: { email: session.user.email } });
-       const upperRole = dbUser?.role?.toUpperCase();
-       if (!dbUser || dbUser.status === "BLOCKED" || (upperRole !== "ADMIN" && upperRole !== "VENDEDOR_ADMIN")) {
-          return new NextResponse("Unauthorized", { status: 403 });
-       }
     }
 
     const json = await req.json();

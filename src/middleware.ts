@@ -7,6 +7,11 @@ import type { NextRequest } from 'next/server';
  * Rotas do painel, API, assets estáticos e next internals são excluídas.
  */
 export async function middleware(request: NextRequest) {
+   // Defesa em profundidade contra bypass por x-middleware-subrequest (CVE-2025-29927)
+   if (request.headers.has('x-middleware-subrequest')) {
+      return new NextResponse('Forbidden', { status: 403 });
+   }
+
    const { pathname } = request.nextUrl;
 
    // Ignorar rotas que não devem ser redirecionadas

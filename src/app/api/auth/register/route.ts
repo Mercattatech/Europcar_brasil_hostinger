@@ -2,11 +2,14 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { sendTransactionalEmail } from "@/lib/emailService";
+import { isProtectedAdminEmail } from "@/lib/checkAdmin";
+import { escapeXml } from "@/lib/europcar/xmlEscape";
 
 export const dynamic = 'force-dynamic';
 
 // Welcome email HTML template
 function buildWelcomeHtml(name: string) {
+  const safeName = escapeXml(name);
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
@@ -17,7 +20,7 @@ function buildWelcomeHtml(name: string) {
       <div style="color:rgba(255,255,255,0.75);font-size:13px;margin-top:4px;">Bem-vindo à Europcar Brasil</div>
     </div>
     <div style="padding:32px;">
-      <h2 style="color:#111827;margin:0 0 12px;font-size:20px;">Olá, ${name}! 👋</h2>
+      <h2 style="color:#111827;margin:0 0 12px;font-size:20px;">Olá, ${safeName}! 👋</h2>
       <p style="color:#4b5563;font-size:14px;line-height:1.7;margin:0 0 16px;">
         Seu cadastro foi realizado com sucesso! Agora você pode acessar nossa plataforma e reservar veículos com facilidade.
       </p>
@@ -44,13 +47,27 @@ function buildWelcomeHtml(name: string) {
 
 export async function POST(req: Request) {
   try {
-    const { name, email, password, phone, city, cpf } = await req.json();
+    const body = await req.json();
+    const name = String(body.name || "").trim();
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const { phone, city, cpf } = body;
 
     if (!name || !email || !password) {
       return new NextResponse("Dados insuficientes", { status: 400 });
     }
 
-    const exist = await prisma.user.findUnique({ where: { email } });
+    if (password.length < 6) {
+      return new NextResponse("A senha deve ter ao menos 6 caracteres", { status: 400 });
+    }
+
+    if (isProtectedAdminEmail(email)) {
+      return new NextResponse("E-mail já está em uso", { status: 400 });
+    }
+
+    const exist = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+    });
     if (exist) {
       return new NextResponse("E-mail já está em uso", { status: 400 });
     }

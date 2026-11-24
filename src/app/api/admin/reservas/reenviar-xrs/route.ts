@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/authOptions';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { checkAdmin } from '@/lib/checkAdmin';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,14 +21,13 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: Request) {
   try {
-    // -- Autenticacao: apenas admins podem reenviar ao XRS --
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Nao autenticado.' }, { status: 401 });
-    }
-    const userRole = String((session.user as any).role || '').toUpperCase();
-    if (userRole !== 'ADMIN' && userRole !== 'VENDEDOR_ADMIN') {
+    // -- Autenticacao: apenas admins validados no banco podem reenviar ao XRS --
+    if (!(await checkAdmin())) {
       return NextResponse.json({ error: 'Acesso negado. Apenas administradores.' }, { status: 403 });
+    }
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.email) {
+      return NextResponse.json({ error: 'Nao autenticado.' }, { status: 401 });
     }
 
     const body = await request.json();

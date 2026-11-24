@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { callXRS } from '@/lib/europcar/xrsClient';
+import { checkAdmin } from '@/lib/checkAdmin';
 export const dynamic = 'force-dynamic';
 
 // Este Route Handler agirá como um BFF (Backend For Frontend),
 // ocultando as credenciais (que devem vir do Prisma/XRSConfig) do navegador do cliente.
 export async function POST(request: Request) {
+  if (!(await checkAdmin())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   try {
     const body = await request.json();
     const { xmlRequest } = body;

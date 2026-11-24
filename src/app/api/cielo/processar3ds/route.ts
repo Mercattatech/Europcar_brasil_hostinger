@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { processPaymentWithToken, ThreeDsAuthData } from '@/lib/cielo/cieloClient';
+import { checkAdmin } from '@/lib/checkAdmin';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -14,6 +15,9 @@ export const dynamic = 'force-dynamic';
  *   - MerchantCategoryCode (Erro 607) → config.mcc
  */
 export async function POST(request: Request) {
+  if (!(await checkAdmin())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   try {
     const body = await request.json();
     const {

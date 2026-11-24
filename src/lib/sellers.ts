@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
 import prisma from '@/lib/prisma';
 import { calcCommission, isAdminRole, isSellerRole } from '@/lib/sellerCommission';
-import { ADMIN_EMAILS } from '@/lib/checkAdmin';
+import { OWNER_EMAIL, OWNER_FALLBACK_CUTOFF } from '@/lib/checkAdmin';
 
 export type SessionActor = {
   kind: 'ADMIN' | 'VENDEDOR_ADMIN' | 'VENDEDOR';
@@ -19,12 +19,18 @@ export type SessionActor = {
 /** Identifica quem está logado: admin, vendedor+admin, apenas vendedor ou nenhum. Sempre confere no banco. */
 export async function getActor(): Promise<SessionActor> {
   const session = await getServerSession(authOptions);
-  const email = session?.user?.email;
-  if (!email) return null;
-  const dbUser = await prisma.user.findUnique({ where: { email } });
-  const isBlocked = dbUser?.status === 'BLOCKED';
-  const isAdmin = ADMIN_EMAILS.includes(email) || (!isBlocked && isAdminRole(dbUser?.role));
-  const isSeller = !isBlocked && isSellerRole(dbUser?.role) && !!dbUser?.id;
+  const rawEmail = session?.user?.email?.trim();
+  if (!rawEmail) return null;
+  const dbUser =
+    (await prisma.user.findUnique({ where: { email: rawEmail } })) ||
+    (rawEmail !== rawEmail.toLowerCase()
+      ? await prisma.user.findUnique({ where: { email: rawEmail.toLowerCase() } })
+      : null);
+  if (!dbUser || dbUser.status === 'BLOCKED') return null;
+  const email = dbUser.email || rawEmail;
+  const isOwnerFallback = rawEmail.toLowerCase() === OWNER_EMAIL && dbUser.createdAt < OWNER_FALLBACK_CUTOFF;
+  const isAdmin = isAdminRole(dbUser.role) || isOwnerFallback;
+  const isSeller = isSellerRole(dbUser.role) && !!dbUser.id;
 
   if (isAdmin && isSeller && dbUser) {
     return {

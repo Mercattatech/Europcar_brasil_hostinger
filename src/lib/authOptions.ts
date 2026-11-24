@@ -10,7 +10,7 @@ export const authOptions: NextAuthOptions = {
   session: {
     strategy: "jwt",
   },
-  useSecureCookies: false, // Permitir cookies em HTTP para domínios que não sejam localhost (ex: sslip.io)
+  useSecureCookies: process.env.NODE_ENV === "production" && (process.env.NEXTAUTH_URL || "").startsWith("https://"),
   providers: [
     CredentialsProvider({
       name: "Credentials",
@@ -83,8 +83,13 @@ export const authOptions: NextAuthOptions = {
             where: { id: token.sub },
             select: { role: true, status: true },
           });
-          if (fresh) {
-            token.role = fresh.status === "BLOCKED" ? "BLOCKED" : fresh.role;
+          if (!fresh || fresh.status === "BLOCKED") {
+            token.role = "BLOCKED";
+            token.sub = undefined;
+            token.email = undefined;
+            (token as any).roleSyncedAt = Date.now();
+          } else {
+            token.role = fresh.role;
             (token as any).roleSyncedAt = Date.now();
           }
         } catch {

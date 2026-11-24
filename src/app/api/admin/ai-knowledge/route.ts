@@ -1,22 +1,20 @@
 import { NextResponse } from 'next/server';
+import path from 'path';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { checkAdmin } from '@/lib/checkAdmin';
 
 export const dynamic = 'force-dynamic';
 
-const ADMIN_EMAILS = ["grupomercatta@gmail.com", "matheus@grupomercatta.com.br", "matheusconti@gmail.com", "matheus@grupomercatta.com"];
+const MAX_FILES_PER_UPLOAD = 50;
+const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
 
-async function checkAdmin() {
-   const session = await getServerSession(authOptions);
-   if (!session?.user?.email) return false;
-   if (ADMIN_EMAILS.includes(session.user.email)) return true;
-   try {
-      const dbUser = await prisma.user.findUnique({ where: { email: session.user.email } });
-      return (dbUser?.role === 'ADMIN' || dbUser?.role === 'VENDEDOR_ADMIN') && dbUser?.status !== 'BLOCKED';
-   } catch {
-      return false;
-   }
+function sanitizeFileName(rawName: string): string {
+   const decoded = (() => {
+      try { return decodeURIComponent(rawName); } catch { return rawName; }
+   })();
+   const base = path.basename(decoded.replace(/\\/g, '/'));
+   const cleaned = base.replace(/[^\w.\- ()À-ÿ]/g, '_').replace(/^\.+/, '').slice(0, 120);
+   return cleaned || 'documento.txt';
 }
 
 /**
@@ -72,11 +70,21 @@ export async function POST(req: Request) {
          return NextResponse.json({ error: 'Nenhum arquivo enviado.' }, { status: 400 });
       }
 
+      if (files.length > MAX_FILES_PER_UPLOAD) {
+         return NextResponse.json({ error: `Máximo de ${MAX_FILES_PER_UPLOAD} arquivos por envio.` }, { status: 400 });
+      }
+
       const results: { fileName: string; status: string; error?: string }[] = [];
 
       for (const file of files) {
+         const safeName = sanitizeFileName(file.name);
          try {
-            const fileType = getFileType(file.type, file.name);
+            if (file.size > MAX_FILE_SIZE_BYTES) {
+               results.push({ fileName: safeName, status: 'error', error: 'Arquivo muito grande (máximo 15MB)' });
+               continue;
+            }
+
+            const fileType = getFileType(file.type, safeName);
             const arrayBuffer = await file.arrayBuffer();
             const buffer = Buffer.from(arrayBuffer);
             let extractedText = '';
@@ -86,20 +94,20 @@ export async function POST(req: Request) {
             } else if (fileType === 'txt') {
                extractedText = buffer.toString('utf-8');
             } else if (fileType === 'image') {
-               extractedText = await describeImageWithAI(buffer, file.type, file.name);
+               extractedText = await describeImageWithAI(buffer, file.type, safeName);
             } else {
-               results.push({ fileName: file.name, status: 'error', error: 'Tipo de arquivo não suportado' });
+               results.push({ fileName: safeName, status: 'error', error: 'Tipo de arquivo não suportado (use PDF, TXT, MD, CSV, PNG, JPG ou WEBP)' });
                continue;
             }
 
             if (!extractedText || extractedText.trim().length < 10) {
-               results.push({ fileName: file.name, status: 'error', error: 'Não foi possível extrair texto do arquivo' });
+               results.push({ fileName: safeName, status: 'error', error: 'Não foi possível extrair texto do arquivo' });
                continue;
             }
 
             await prisma.aIKnowledgeDoc.create({
                data: {
-                  fileName: file.name,
+                  fileName: safeName,
                   fileType,
                   extractedText: extractedText.trim(),
                   active: true,
@@ -107,10 +115,10 @@ export async function POST(req: Request) {
                },
             });
 
-            results.push({ fileName: file.name, status: 'success' });
+            results.push({ fileName: safeName, status: 'success' });
          } catch (fileError: any) {
-            console.error(`Error processing file ${file.name}:`, fileError);
-            results.push({ fileName: file.name, status: 'error', error: fileError.message });
+            console.error(`Error processing file ${safeName}:`, fileError);
+            results.push({ fileName: safeName, status: 'error', error: fileError.message });
          }
       }
 
@@ -163,9 +171,24 @@ export async function DELETE(req: Request) {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function getFileType(mimeType: string, fileName: string): 'pdf' | 'txt' | 'image' | 'unknown' {
-   if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) return 'pdf';
-   if (mimeType.startsWith('text/') || fileName.toLowerCase().endsWith('.txt') || fileName.toLowerCase().endsWith('.md')) return 'txt';
-   if (mimeType.startsWith('image/')) return 'image';
+   const lowerName = fileName.toLowerCase();
+   const lowerMime = (mimeType || '').toLowerCase();
+   if (lowerMime === 'application/pdf' || lowerName.endsWith('.pdf')) return 'pdf';
+   if (
+      lowerName.endsWith('.txt') ||
+      lowerName.endsWith('.md') ||
+      lowerName.endsWith('.csv') ||
+      ((lowerMime === 'text/plain' || lowerMime === 'text/markdown' || lowerMime === 'text/csv') &&
+         !lowerName.endsWith('.xml') &&
+         !lowerName.endsWith('.html') &&
+         !lowerName.endsWith('.htm') &&
+         !lowerName.endsWith('.svg'))
+   ) {
+      return 'txt';
+   }
+   if (lowerMime === 'image/png' || lowerMime === 'image/jpeg' || lowerMime === 'image/jpg' || lowerMime === 'image/webp') {
+      return 'image';
+   }
    return 'unknown';
 }
 

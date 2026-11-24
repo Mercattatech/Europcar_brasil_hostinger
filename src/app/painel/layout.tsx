@@ -7,7 +7,7 @@ import { useState, useEffect } from "react";
 import AdminLoginForm from "@/components/auth/AdminLoginForm";
 import SidebarNav, { type NavGroup, type NavItem } from "@/components/painel/SidebarNav";
 
-const ADMIN_EMAILS = ["grupomercatta@gmail.com", "matheus@grupomercatta.com.br", "matheusconti@gmail.com", "matheus@grupomercatta.com", "admin@mercatta.com.br"];
+const OWNER_EMAIL = "grupomercatta@gmail.com";
 
 const menuGroups: NavGroup[] = [
    { id: "geral", label: "Visão Geral", icon: "📊", items: [
@@ -96,11 +96,11 @@ export default function PainelLayout({ children }: { children: React.ReactNode }
       let cancelled = false;
       const applyRole = (roleRaw: string | undefined, userStatus?: string) => {
          if (cancelled) return;
-         const email = session.user?.email || "";
+         const email = (session.user?.email || "").trim().toLowerCase();
          const role = String(roleRaw || "").toUpperCase();
-         const hardcoded = ADMIN_EMAILS.includes(email);
+         const isOwnerFallback = email === OWNER_EMAIL;
 
-         if (!hardcoded && userStatus === "BLOCKED") {
+         if (userStatus === "BLOCKED") {
             setIsSeller(false);
             setIsSellerAdmin(false);
             setAuthorized(false);
@@ -108,9 +108,9 @@ export default function PainelLayout({ children }: { children: React.ReactNode }
             return;
          }
 
-         if (hardcoded || role === "ADMIN" || role === "VENDEDOR_ADMIN") {
+         if (isOwnerFallback || role === "ADMIN" || role === "VENDEDOR_ADMIN") {
             setIsSeller(false);
-            setIsSellerAdmin(role === "VENDEDOR_ADMIN" || (hardcoded && role === "VENDEDOR"));
+            setIsSellerAdmin(role === "VENDEDOR_ADMIN" || (isOwnerFallback && role === "VENDEDOR"));
             setAuthorized(true);
             setChecking(false);
             return;

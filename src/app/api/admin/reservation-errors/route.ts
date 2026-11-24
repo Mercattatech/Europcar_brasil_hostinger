@@ -1,20 +1,13 @@
 import { NextResponse } from 'next/server';
+import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
 
 export const dynamic = 'force-dynamic';
 
-const ADMIN_EMAILS = ["grupomercatta@gmail.com", "matheus@grupomercatta.com.br", "matheusconti@gmail.com", "matheus@grupomercatta.com"];
 const PREFIX = 'reservation.error.';
 
-async function checkAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return false;
-  if (ADMIN_EMAILS.includes(session.user.email)) return true;
-  const dbUser = await prisma.user.findUnique({ where: { email: session.user.email } });
-  return (dbUser?.role === 'ADMIN' || dbUser?.role === 'VENDEDOR_ADMIN') && dbUser?.status !== 'BLOCKED';
-}
 
 // GET — lista todas as mensagens reservation.error.<code> cadastradas no CMS
 export async function GET() {

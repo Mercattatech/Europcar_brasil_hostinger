@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
@@ -6,21 +7,7 @@ import { authOptions } from '@/lib/authOptions';
 const MARGIN_KEY = 'eto_margin_percent';
 const ZERO_MARGIN_KEY = 'eto_zero_excess_margin_percent';
 
-const ADMIN_EMAILS = [
-  "grupomercatta@gmail.com",
-  "matheus@grupomercatta.com.br",
-  "matheusconti@gmail.com",
-  "matheus@grupomercatta.com",
-  "admin@mercatta.com.br"
-];
 
-async function checkAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return false;
-  if (ADMIN_EMAILS.includes(session.user.email)) return true;
-  const dbUser = await prisma.user.findUnique({ where: { email: session.user.email } });
-  return (dbUser?.role === 'ADMIN' || dbUser?.role === 'VENDEDOR_ADMIN') && dbUser?.status !== 'BLOCKED';
-}
 
 export const dynamic = 'force-dynamic';
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' };

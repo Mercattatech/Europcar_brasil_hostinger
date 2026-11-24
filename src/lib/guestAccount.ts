@@ -11,6 +11,7 @@
 import bcrypt from 'bcryptjs';
 import prisma from '@/lib/prisma';
 import { sendWelcomeWithCredentials } from '@/lib/email/sendWelcomeWithCredentials';
+import { isProtectedAdminEmail } from '@/lib/checkAdmin';
 
 /** Gera senha aleatória legível de 12 caracteres */
 function generateTemporaryPassword(): string {
@@ -25,10 +26,13 @@ export async function ensureGuestAccountAndWelcome(params: {
 }): Promise<boolean> {
   const cd = params.customerData || {};
   const email = (cd.email || '').trim().toLowerCase();
-  if (!email) return false;
+  if (!email || isProtectedAdminEmail(email)) return false;
 
   try {
-    const existingUser = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    const existingUser = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+      select: { id: true },
+    });
     if (existingUser) return false;
 
     const tempPassword = generateTemporaryPassword();

@@ -2,21 +2,10 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
-
-const ADMIN_EMAILS = ["grupomercatta@gmail.com", "matheus@grupomercatta.com.br", "matheusconti@gmail.com", "matheus@grupomercatta.com"];
-
-async function checkAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return { ok: false, session: null };
-  const isHardcoded = ADMIN_EMAILS.includes(session.user.email);
-  if (isHardcoded) return { ok: true, session };
-  const dbUser = await prisma.user.findUnique({ where: { email: session.user.email } });
-  return { ok: (dbUser?.role === 'ADMIN' || dbUser?.role === 'VENDEDOR_ADMIN') && dbUser?.status !== 'BLOCKED', session };
-}
+import { checkAdmin } from '@/lib/checkAdmin';
 
 export async function GET(request: Request) {
-  const { ok } = await checkAdmin();
-  if (!ok) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
     const { searchParams } = new URL(request.url);
@@ -41,8 +30,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const { ok, session } = await checkAdmin();
-  if (!ok || !session?.user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
     const { title, description, priority, tags, imageUrls, videoUrl } = await request.json();

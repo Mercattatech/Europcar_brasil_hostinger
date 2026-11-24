@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { randomUUID } from "crypto";
+import { escapeXml } from "@/lib/europcar/xmlEscape";
 
 export const dynamic = 'force-dynamic';
 
+const ALLOWED_RESET_ORIGINS = new Set([
+  "https://www.europcar.com.br",
+  "https://europcar.com.br",
+]);
+
 function buildResetEmailHtml(nome: string, resetLink: string): string {
+  const safeNome = escapeXml(nome);
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
@@ -16,7 +23,7 @@ function buildResetEmailHtml(nome: string, resetLink: string): string {
       <div style="color:rgba(255,255,255,0.75);font-size:12px;margin-top:4px;">Redefinição de Senha</div>
     </div>
     <div style="padding:32px;">
-      <h2 style="color:#111827;font-size:20px;margin:0 0 8px;">Olá${nome ? ', ' + nome : ''}!</h2>
+      <h2 style="color:#111827;font-size:20px;margin:0 0 8px;">Olá${safeNome ? ', ' + safeNome : ''}!</h2>
       <p style="color:#6b7280;font-size:14px;line-height:1.6;margin:0 0 24px;">
         Recebemos uma solicitação para redefinir a senha da sua conta na Europcar Brasil.
         Clique no botão abaixo para criar uma nova senha. O link é válido por <strong>1 hora</strong>.
@@ -42,47 +49,31 @@ function buildResetEmailHtml(nome: string, resetLink: string): string {
 }
 
 function getBaseUrl(req: Request): string {
-  // 1. Origin do request do cliente (ex: https://www.europcar.com.br)
-  const origin = req.headers.get("origin");
-  if (origin && !origin.includes("sslip.io") && !origin.includes("localhost")) {
-    return origin.replace(/\/$/, "");
+  // Nunca confiar em Origin / Host / X-Forwarded-Host arbitrários (evita Password Reset Poisoning).
+  const envUrl = (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXTAUTH_URL || "").trim().replace(/\/$/, "");
+  if (envUrl && ALLOWED_RESET_ORIGINS.has(envUrl)) {
+    return envUrl;
   }
 
-  // 2. Host encaminhado pelo proxy
-  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-  const proto = req.headers.get("x-forwarded-proto") || "https";
-  if (host && !host.includes("sslip.io") && !host.includes("localhost")) {
-    return `${proto}://${host}`.replace(/\/$/, "");
+  const origin = (req.headers.get("origin") || "").trim().replace(/\/$/, "");
+  if (origin && ALLOWED_RESET_ORIGINS.has(origin)) {
+    return origin;
   }
 
-  // 3. Referer do navegador
-  const referer = req.headers.get("referer");
-  if (referer) {
-    try {
-      const u = new URL(referer);
-      if (!u.host.includes("sslip.io") && !u.host.includes("localhost")) {
-        return u.origin.replace(/\/$/, "");
-      }
-    } catch {}
-  }
-
-  // 4. Se NEXTAUTH_URL for um domínio de produção válido (sem sslip.io ou localhost)
-  const envUrl = process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_SITE_URL || "";
-  if (envUrl && !envUrl.includes("sslip.io") && !envUrl.includes("localhost")) {
-    return envUrl.replace(/\/$/, "");
-  }
-
-  // 5. Fallback padrão seguro de produção
   return "https://www.europcar.com.br";
 }
 
 export async function POST(req: Request) {
   try {
-    const { email } = await req.json();
-    if (!email) return NextResponse.json({ error: "E-mail obrigatório" }, { status: 400 });
+    const body = await req.json();
+    const rawEmail = String(body.email || "").trim().toLowerCase();
+    if (!rawEmail) return NextResponse.json({ error: "E-mail obrigatório" }, { status: 400 });
 
-    const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) return NextResponse.json({ success: true }); // don't reveal existence
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: rawEmail, mode: "insensitive" } },
+    });
+    if (!user || !user.email) return NextResponse.json({ success: true }); // don't reveal existence
+    const email = user.email;
 
     await prisma.passwordResetToken.updateMany({ where: { email, used: false }, data: { used: true } });
 
