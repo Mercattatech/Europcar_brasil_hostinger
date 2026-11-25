@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 export const dynamic = 'force-dynamic';
 
 // GET /api/coupons — Listar cupons com filtros
@@ -61,9 +62,8 @@ export async function GET(req: Request) {
 
 // POST /api/coupons — Criar cupom
 export async function POST(req: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', 'Criação de cupom de desconto');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 import crypto from 'crypto';
 export const dynamic = 'force-dynamic';
 
@@ -70,9 +71,8 @@ export async function GET(req: Request) {
 
 // POST /api/partners — Criar parceiro
 export async function POST(req: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', 'Cadastro de parceiro comercial');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();

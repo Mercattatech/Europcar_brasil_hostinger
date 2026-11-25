@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 
 
@@ -25,9 +24,8 @@ export async function GET() {
 
 // POST — Cria ou atualiza a configuração de manutenção
 export async function POST(request: Request) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(request, 'MAINTENANCE_WRITE', 'Atualização de configuração do Modo Manutenção');
+   if (stepUpErr) return stepUpErr;
 
    try {
       const { redirectUrl, isActive, returnDate, reason } = await request.json();
@@ -78,9 +76,8 @@ export async function POST(request: Request) {
 
 // PATCH — Toggle ativar/desativar manutenção
 export async function PATCH(request: Request) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(request, 'MAINTENANCE_WRITE', 'Ativação/desativação do Modo Manutenção');
+   if (stepUpErr) return stepUpErr;
 
    try {
       const { isActive } = await request.json();

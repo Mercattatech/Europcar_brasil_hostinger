@@ -1,19 +1,21 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
+import bcrypt from "bcryptjs";
 import { authOptions } from "@/lib/authOptions";
 import prisma from "@/lib/prisma";
+import { requireStepUp2FA } from "@/lib/security/twoFactor";
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user?.email || !(session as any)?.mfaVerified) {
       return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { email: session.user.email },
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: session.user.email.trim().toLowerCase(), mode: "insensitive" } },
       select: {
         id: true,
         name: true,
@@ -26,23 +28,32 @@ export async function GET() {
       },
     });
 
-    if (!user) {
+    if (!user || user.status === "BLOCKED") {
       return NextResponse.json({ error: "Usuário não encontrado" }, { status: 404 });
     }
 
     return NextResponse.json(user);
-  } catch (error: any) {
+  } catch {
     return NextResponse.json({ error: "Erro interno" }, { status: 500 });
   }
 }
 
-import bcrypt from "bcryptjs";
-
 export async function PUT(req: Request) {
   try {
+    const stepUpErr = await requireStepUp2FA(req, 'PROFILE_CHANGE', 'Alteração de dados/senha do perfil');
+    if (stepUpErr) return stepUpErr;
+
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user?.email || !(session as any)?.mfaVerified) {
       return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
+    }
+
+    const existing = await prisma.user.findFirst({
+      where: { email: { equals: session.user.email.trim().toLowerCase(), mode: "insensitive" } },
+      select: { id: true, email: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: "Usuário não encontrado" }, { status: 404 });
     }
 
     const body = await req.json();
@@ -60,16 +71,15 @@ export async function PUT(req: Request) {
     }
 
     const updatedUser = await prisma.user.update({
-      where: { email: session.user.email },
+      where: { id: existing.id },
       data: updateData,
     });
-    
-    // Trigger Email
+
     if (updatedUser.email) {
       import('@/lib/emailService').then(({ sendTransactionalEmail }) => {
-         sendTransactionalEmail(updatedUser.email!, 'ATUALIZA_DADOS', {
-            NOME: updatedUser.name || '',
-         }).catch(console.error);
+        sendTransactionalEmail(updatedUser.email!, 'ATUALIZA_DADOS', {
+          NOME: updatedUser.name || '',
+        }).catch(console.error);
       });
     }
 

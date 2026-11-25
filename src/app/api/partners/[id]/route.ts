@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 export const dynamic = 'force-dynamic';
 
 // GET /api/partners/[id] — Detalhe 360° do parceiro
@@ -57,9 +58,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
 
 // PUT /api/partners/[id] — Editar parceiro
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Edição de parceiro ${params.id}`);
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();

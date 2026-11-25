@@ -1,18 +1,13 @@
 import { NextResponse } from 'next/server';
-import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
 import { cancelXRSReservation, voidCieloPaymentForLocalReservation } from '@/lib/europcar/cancelService';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 export const dynamic = 'force-dynamic';
-
-
 
 // PATCH - Update reservation status
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(req, 'RESERVATIONS_WRITE', `Alteração de status da reserva ${params.id}`);
+   if (stepUpErr) return stepUpErr;
 
    try {
       const body = await req.json();
@@ -55,9 +50,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
 // DELETE - Cancel reservation (XRS + local)
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(req, 'RESERVATIONS_WRITE', `Cancelamento administrativo da reserva ${params.id}`);
+   if (stepUpErr) return stepUpErr;
 
    try {
       // 1. Buscar a reserva local para pegar o resNumber

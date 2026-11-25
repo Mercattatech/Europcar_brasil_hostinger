@@ -1,7 +1,19 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { checkAdmin } from "@/lib/checkAdmin";
+import { requireStepUp2FA } from "@/lib/security/twoFactor";
+
 export const dynamic = 'force-dynamic';
+
+function maskSecret(val: string | null | undefined): string {
+  if (!val) return '';
+  if (val.length <= 6) return '••••••••';
+  return '••••••••••••' + val.slice(-4);
+}
+
+function isMasked(val: string | null | undefined): boolean {
+  return typeof val === 'string' && val.includes('••••');
+}
 
 export async function GET() {
   if (!(await checkAdmin())) {
@@ -16,51 +28,62 @@ export async function GET() {
         establishmentCode: '', merchantName: 'Europcar Brasil', mcc: '7512',
       });
     }
-    return NextResponse.json(config);
+    return NextResponse.json({
+      ...config,
+      merchantKey: maskSecret(config.merchantKey),
+      clientSecret3ds: maskSecret(config.clientSecret3ds),
+    });
   } catch {
-    // Fallback: lê apenas colunas base se migration das colunas novas não rodou
     try {
       const rows = await prisma.$queryRaw<any[]>`
         SELECT "id", "merchantId", "merchantKey", "isSandbox", "clientId3ds", "clientSecret3ds", "updatedAt"
         FROM "CieloConfig" LIMIT 1
       `;
-      if (rows.length > 0) return NextResponse.json(rows[0]);
+      if (rows.length > 0) {
+        return NextResponse.json({
+          ...rows[0],
+          merchantKey: maskSecret(rows[0].merchantKey),
+          clientSecret3ds: maskSecret(rows[0].clientSecret3ds),
+        });
+      }
     } catch {}
     return NextResponse.json({});
   }
 }
 
 export async function POST(req: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'CIELO_CONFIG', 'Atualização de credenciais Cielo/3DS');
+  if (stepUpErr) return stepUpErr;
+
   try {
     const body = await req.json();
-    // .trim() em todas as credenciais — copiar/colar do portal Cielo/Braspag costuma
-    // trazer espaço ou quebra de linha invisível no fim, que alguns endpoints da Cielo
-    // toleram (ex: /1/card) e outros rejeitam com 401 (ex: /1/sales), gerando o sintoma
-    // enganoso de "credenciais válidas no teste, mas pagamento real recusado".
     const trim = (v: any) => (typeof v === 'string' ? v.trim() : v);
     const merchantId = trim(body.merchantId);
-    const merchantKey = trim(body.merchantKey);
+    let merchantKey = trim(body.merchantKey);
     const isSandbox = body.isSandbox;
     const clientId3ds = trim(body.clientId3ds);
-    const clientSecret3ds = trim(body.clientSecret3ds);
+    let clientSecret3ds = trim(body.clientSecret3ds);
     const establishmentCode = trim(body.establishmentCode);
     const merchantName = trim(body.merchantName);
     const mcc = trim(body.mcc);
 
-    // Busca registro existente
-    let existingId: string | null = null;
+    let existingRow: any = null;
     try {
-      const existing = await prisma.cieloConfig.findFirst({ select: { id: true } });
-      existingId = existing?.id ?? null;
+      existingRow = await prisma.cieloConfig.findFirst();
     } catch {
-      const rows = await prisma.$queryRaw<any[]>`SELECT "id" FROM "CieloConfig" LIMIT 1`;
-      existingId = rows[0]?.id ?? null;
+      const rows = await prisma.$queryRaw<any[]>`SELECT "id", "merchantKey", "clientSecret3ds" FROM "CieloConfig" LIMIT 1`;
+      existingRow = rows[0] ?? null;
     }
 
-    // Tenta salvar com TODAS as colunas via Prisma ORM
+    const existingId: string | null = existingRow?.id ?? null;
+    // Se o campo veio mascarado (não foi editado no painel), preserva o segredo original do banco
+    if (isMasked(merchantKey) && existingRow?.merchantKey) {
+      merchantKey = existingRow.merchantKey;
+    }
+    if (isMasked(clientSecret3ds) && existingRow?.clientSecret3ds) {
+      clientSecret3ds = existingRow.clientSecret3ds;
+    }
+
     try {
       const data = {
         merchantId,
@@ -77,12 +100,15 @@ export async function POST(req: Request) {
         ? await prisma.cieloConfig.update({ where: { id: existingId }, data })
         : await prisma.cieloConfig.create({ data });
 
-      return NextResponse.json({ ...config, _savedVia: 'prisma' });
-
+      return NextResponse.json({
+        ...config,
+        merchantKey: maskSecret(config.merchantKey),
+        clientSecret3ds: maskSecret(config.clientSecret3ds),
+        _savedVia: 'prisma',
+      });
     } catch (prismaErr: any) {
       console.warn('[CieloConfig] Prisma save falhou (migration pendente?):', prismaErr.message);
 
-      // FALLBACK ROBUSTO: raw SQL com apenas as colunas que existem em todas as versões
       const isSandboxBool = isSandbox === true || isSandbox === 'true';
       const safeClientId  = clientId3ds      || null;
       const safeSecret    = clientSecret3ds  || null;
@@ -106,7 +132,6 @@ export async function POST(req: Request) {
         `;
       }
 
-      // Tenta salvar as colunas novas separadamente (falha silenciosamente se não existirem)
       try {
         if (existingId && (establishmentCode || merchantName || mcc)) {
           await prisma.$executeRaw`
@@ -118,11 +143,14 @@ export async function POST(req: Request) {
             WHERE id = ${existingId}
           `;
         }
-      } catch {
-        console.warn('[CieloConfig] Colunas 3DS ainda não existem no banco — execute a migration SQL.');
-      }
+      } catch {}
 
-      return NextResponse.json({ merchantId, merchantKey, isSandbox: isSandboxBool, _savedVia: 'rawSql' });
+      return NextResponse.json({
+        merchantId,
+        merchantKey: maskSecret(merchantKey),
+        isSandbox: isSandboxBool,
+        _savedVia: 'rawSql',
+      });
     }
   } catch (error: any) {
     console.error('[CieloConfig POST] Erro:', error.message);

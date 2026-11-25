@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import prisma from '@/lib/prisma';
 import { getActor } from '@/lib/sellers';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,8 +37,8 @@ async function listSellers() {
 }
 
 async function createSeller(req: Request) {
-  const actor = await getActor();
-  if (!actor?.isAdmin) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', 'Cadastro de novo vendedor');
+  if (stepUpErr) return stepUpErr;
 
   const b = await req.json();
   const email = String(b.email || '').trim().toLowerCase();

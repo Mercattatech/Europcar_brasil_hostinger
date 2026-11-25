@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { checkAdmin } from "@/lib/checkAdmin";
+import { requireStepUp2FA } from "@/lib/security/twoFactor";
 export const dynamic = 'force-dynamic';
 
 const DEFAULT_XRS_CONFIG = {
@@ -37,7 +38,7 @@ export async function GET() {
     }
     return NextResponse.json({
       callerCode: config.callerCode || DEFAULT_XRS_CONFIG.callerCode,
-      password: config.password || DEFAULT_XRS_CONFIG.password,
+      password: config.password ? '••••••••' : '',
       poaCid: config.poaCid || DEFAULT_XRS_CONFIG.poaCid,
       poaIata: cbIata || config.poaIata || DEFAULT_XRS_CONFIG.poaIata,
       etoZeroExcessCid: config.etoZeroExcessCid || DEFAULT_XRS_CONFIG.etoZeroExcessCid,
@@ -49,18 +50,19 @@ export async function GET() {
     });
   } catch (error: any) {
     console.warn('[XRSConfig GET] Fallback para padroes:', error?.message);
-    return NextResponse.json(DEFAULT_XRS_CONFIG);
+    return NextResponse.json({ ...DEFAULT_XRS_CONFIG, password: DEFAULT_XRS_CONFIG.password ? '••••••••' : '' });
   }
 }
 
 export async function POST(req: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'XRS_CONFIG', 'Atualização de contratos/credenciais XRS');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();
     const trim = (v: any) => (typeof v === 'string' ? v.trim() : v);
+
+    const existingFull = await prisma.xRSConfig.findFirst().catch(() => null);
 
     const poaCid = trim(body.poaCid) || DEFAULT_XRS_CONFIG.poaCid;
     const poaIata = trim(body.poaIata) || DEFAULT_XRS_CONFIG.poaIata;
@@ -70,8 +72,12 @@ export async function POST(req: Request) {
     const etoExcessBa = trim(body.etoExcessBa) || DEFAULT_XRS_CONFIG.etoExcessBa;
     const exoCid = trim(body.exoCid) || DEFAULT_XRS_CONFIG.exoCid;
     const exoIata = trim(body.exoIata) || DEFAULT_XRS_CONFIG.exoIata;
-    const callerCode = trim(body.callerCode) || DEFAULT_XRS_CONFIG.callerCode;
-    const password = trim(body.password) || DEFAULT_XRS_CONFIG.password;
+    const callerCode = trim(body.callerCode) || existingFull?.callerCode || DEFAULT_XRS_CONFIG.callerCode;
+    const rawPass = trim(body.password);
+    const password =
+      !rawPass || String(rawPass).includes('••••')
+        ? existingFull?.password || DEFAULT_XRS_CONFIG.password
+        : rawPass;
 
     // Salva sempre no ContentBlock como garantia imediata
     try {

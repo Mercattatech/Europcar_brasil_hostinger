@@ -1,17 +1,21 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import prisma from '@/lib/prisma';
-import { getActor, isSellerRole } from '@/lib/sellers';
+import { isSellerRole } from '@/lib/sellers';
+import { isOwnerAccountEmail, requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-  const actor = await getActor();
-  if (!actor?.isAdmin) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', `Edição de vendedor ID ${params.id}`);
+  if (stepUpErr) return stepUpErr;
 
   const target = await prisma.user.findUnique({ where: { id: params.id } });
   if (!target || !isSellerRole(target.role)) {
     return NextResponse.json({ error: 'Vendedor não encontrado' }, { status: 404 });
+  }
+  if (isOwnerAccountEmail(target.email)) {
+    return NextResponse.json({ error: 'Conta proprietária protegida.' }, { status: 403 });
   }
   const b = await req.json();
   const data: any = {};

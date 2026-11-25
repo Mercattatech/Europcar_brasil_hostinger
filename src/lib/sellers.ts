@@ -19,13 +19,12 @@ export type SessionActor = {
 /** Identifica quem está logado: admin, vendedor+admin, apenas vendedor ou nenhum. Sempre confere no banco. */
 export async function getActor(): Promise<SessionActor> {
   const session = await getServerSession(authOptions);
+  if (!(session as any)?.mfaVerified) return null;
   const rawEmail = session?.user?.email?.trim();
   if (!rawEmail) return null;
-  const dbUser =
-    (await prisma.user.findUnique({ where: { email: rawEmail } })) ||
-    (rawEmail !== rawEmail.toLowerCase()
-      ? await prisma.user.findUnique({ where: { email: rawEmail.toLowerCase() } })
-      : null);
+  const dbUser = await prisma.user.findFirst({
+    where: { email: { equals: rawEmail.toLowerCase(), mode: 'insensitive' } },
+  });
   if (!dbUser || dbUser.status === 'BLOCKED') return null;
   const email = dbUser.email || rawEmail;
   const isOwnerFallback = rawEmail.toLowerCase() === OWNER_EMAIL && dbUser.createdAt < OWNER_FALLBACK_CUTOFF;

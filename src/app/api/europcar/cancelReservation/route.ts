@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
 import { cancelXRSReservation, voidCieloPaymentForLocalReservation } from '@/lib/europcar/cancelService';
 import { checkReservationAccess } from '@/lib/europcar/ownership';
+import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA, verifyReservationActionToken } from '@/lib/security/twoFactor';
 import prisma from '@/lib/prisma';
 import { sendTransactionalEmail } from '@/lib/emailService';
 
@@ -20,12 +22,36 @@ export async function POST(request: Request) {
 
     // Cliente logado (sessão) OU cliente sem login (nº da reserva + e-mail da compra)
     const session = await getServerSession(authOptions);
-    const access = await checkReservationAccess(resNumber, {
-      sessionEmail: session?.user?.email,
-      guestEmail: email,
-    });
-    if (!access.ok) {
-      return NextResponse.json({ error: access.error }, { status: access.status });
+    const isAdmin = await checkAdmin().catch(() => false);
+
+    if (isAdmin) {
+      const stepUpErr = await requireStepUp2FA(request, 'RESERVATIONS_WRITE', `Cancelamento XRS reserva ${resNumber}`);
+      if (stepUpErr) return stepUpErr;
+    } else {
+      const access = await checkReservationAccess(resNumber, {
+        sessionEmail: session?.user?.email,
+        guestEmail: email,
+      });
+      if (!access.ok) {
+        return NextResponse.json({ error: access.error }, { status: access.status });
+      }
+
+      const targetEmail = String(session?.user?.email || email || '').trim().toLowerCase();
+      const actionToken =
+        request.headers.get('x-reservation-2fa-token')?.trim() ||
+        String(body.reservationActionToken || '').trim();
+
+      if (!verifyReservationActionToken(actionToken, targetEmail, resNumber)) {
+        return NextResponse.json(
+          {
+            error: 'Confirme o código de 6 dígitos enviado para seu e-mail antes de cancelar a reserva.',
+            code: 'RESERVATION_2FA_REQUIRED',
+            resNumber,
+            email: targetEmail,
+          },
+          { status: 428 }
+        );
+      }
     }
 
     // Impedir cancelamento se o veículo já foi retirado ou entregue

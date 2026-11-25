@@ -732,3 +732,42 @@ model RejectionCodeDictionary {
   @@map("rejection_code_dictionary")
 }
 
+// ── Autenticação de Dois Fatores (2FA) por E-mail & Auditoria de Segurança ──
+model TwoFactorChallenge {
+  id           String    @id @default(uuid())
+  email        String
+  userId       String?
+  purpose      String    // LOGIN | STEP_UP | RESERVATION_ACTION | PARTNER_PORTAL | PROFILE_CHANGE
+  actionScope  String    @default("")
+  codeHash     String
+  attempts     Int       @default(0)
+  maxAttempts  Int       @default(5)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  stepUpUsedAt DateTime?
+  ipAddress    String?
+  userAgent    String?   @db.Text
+  createdAt    DateTime  @default(now())
+
+  @@index([email, purpose, actionScope])
+  @@index([expiresAt])
+  @@index([createdAt])
+}
+
+model SecurityAuditLog {
+  id          String   @id @default(uuid())
+  actorEmail  String
+  actorUserId String?
+  event       String   // 2FA_SENT | 2FA_VERIFIED | 2FA_FAILED | STEP_UP_ACTION | SECURITY_ALERT
+  scope       String   @default("")
+  metadata    Json?
+  ipAddress   String?
+  userAgent   String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  @@index([actorEmail])
+  @@index([event])
+  @@index([createdAt])
+}
+
+

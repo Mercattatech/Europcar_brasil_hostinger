@@ -7,6 +7,7 @@ import LoginModal from "@/components/auth/LoginModal";
 import { calculateRentalDays, formatRentalDays } from "@/lib/europcar/rentalDuration";
 import { isZeroExcessBooking } from "@/lib/europcar/protectionSummary";
 import PaymentSplitBlocks from "@/components/checkout/PaymentSplitBlocks";
+import CheckoutSecurityPopup from "@/components/checkout/CheckoutSecurityPopup";
 import { useEtoPaymentSplit } from "./usePaymentSplit";
 
 // Helper: detecta se um item representa correntes para neve
@@ -2765,6 +2766,8 @@ export default function CheckoutPage() {
           </div>
         </div>
       )}
+
+      <CheckoutSecurityPopup paymentMethod={paymentMethod} pixActive={Boolean(pixQrCode)} />
     </div>
   );
 }

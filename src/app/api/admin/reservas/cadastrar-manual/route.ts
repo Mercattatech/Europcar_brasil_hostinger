@@ -5,6 +5,7 @@ import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
 import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,9 +19,10 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(req: Request) {
   try {
+    const stepUpErr = await requireStepUp2FA(req, 'RESERVATIONS_WRITE', 'Cadastro manual de reserva');
+    if (stepUpErr) return stepUpErr;
     const session = await getServerSession(authOptions);
-    const isAdmin = await checkAdmin().catch(() => false);
-    if (!isAdmin || !session?.user) {
+    if (!session?.user) {
       return NextResponse.json({ error: 'Não autorizado. Apenas administradores.' }, { status: 401 });
     }
 

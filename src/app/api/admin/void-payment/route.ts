@@ -1,22 +1,18 @@
 import { NextResponse } from 'next/server';
 import { checkAdmin } from '@/lib/checkAdmin';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
 import prisma from '@/lib/prisma';
 import { voidCieloPayment } from '@/lib/cielo/cieloClient';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
-
-
 
 /** POST /api/admin/void-payment
  * Body: { paymentId: string }
  * Estorna manualmente um pagamento Cielo pelo PaymentId.
  */
 export async function POST(request: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(request, 'VOID_PAYMENT', 'Estorno manual de pagamento Cielo');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const { paymentId } = await request.json();

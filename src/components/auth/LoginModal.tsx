@@ -1,14 +1,13 @@
 "use client";
 
 import { signIn } from "next-auth/react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
 interface LoginModalProps {
   onClose: () => void;
   onLoginSuccess?: () => void;
 }
 
-// Country dial codes for phone selector
 const COUNTRIES = [
   { code: "BR", flag: "🇧🇷", dial: "+55", label: "Brasil" },
   { code: "US", flag: "🇺🇸", dial: "+1",  label: "EUA" },
@@ -33,11 +32,18 @@ function maskCPF(v: string) {
 }
 
 export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps) {
-  const [view, setView] = useState<"login" | "register" | "forgot">("login");
+  const [view, setView] = useState<"login" | "otp" | "register" | "forgot">("login");
 
-  // Login
-  const [email, setEmail]       = useState("");
-  const [password, setPassword] = useState("");
+  // Login & 2FA
+  const [email, setEmail]                   = useState("");
+  const [canonicalEmail, setCanonicalEmail] = useState("");
+  const [password, setPassword]             = useState("");
+  const [challengeId, setChallengeId]       = useState("");
+  const [maskedEmail, setMaskedEmail]       = useState("");
+  const [otpCode, setOtpCode]               = useState("");
+  const [canRemember, setCanRemember]       = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Register extras
   const [name, setName]         = useState("");
@@ -50,23 +56,145 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent]   = useState(false);
 
-  const [loading, setLoading]   = useState(false);
-  const [error, setError]       = useState("");
-  const [success, setSuccess]   = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError]     = useState("");
+  const [success, setSuccess] = useState("");
 
   const resetForm = () => { setError(""); setSuccess(""); };
 
-  // ─── Login ────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setInterval(() => setResendCooldown(p => (p <= 1 ? 0 : p - 1)), 1000);
+    return () => clearInterval(t);
+  }, [resendCooldown]);
+
+  const finishSignIn = async (finalEmail: string, mfaProof: string) => {
+    const result = await signIn("credentials", {
+      email: finalEmail,
+      password,
+      mfaProof,
+      redirect: false,
+    });
+    if (result?.error) {
+      setError("Falha ao concluir login. Tente novamente.");
+      setLoading(false);
+      return;
+    }
+    if (onLoginSuccess) onLoginSuccess();
+    else {
+      onClose();
+      window.location.reload();
+    }
+  };
+
+  // ─── Login Step 1 (E-mail + Senha -> Dispara 2FA por e-mail) ───────────────
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError("");
-    const result = await signIn("credentials", { email, password, redirect: false });
-    if (result?.error) {
-      setError("E-mail ou senha incorretos.");
+    setSuccess("");
+    try {
+      const cleanEmail = email.trim().toLowerCase();
+      const preRes = await fetch("/api/auth/2fa/pre-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, password, context: "site" }),
+      });
+      const preData = await preRes.json();
+
+      if (!preRes.ok) {
+        setError(preData.error || "E-mail ou senha incorretos.");
+        setLoading(false);
+        return;
+      }
+
+      const resolvedEmail = preData.canonicalEmail || cleanEmail;
+      setCanonicalEmail(resolvedEmail);
+
+      if (preData.requires2FA === false && preData.mfaProof) {
+        await finishSignIn(resolvedEmail, preData.mfaProof);
+        return;
+      }
+
+      setChallengeId(preData.challengeId);
+      setMaskedEmail(preData.maskedEmail || resolvedEmail);
+      setCanRemember(Boolean(preData.canRememberDevice));
+      setOtpCode("");
+      setResendCooldown(30);
+      setView("otp");
       setLoading(false);
-    } else {
-      onLoginSuccess ? onLoginSuccess() : (onClose(), window.location.reload());
+    } catch {
+      setError("Erro de conexão ao verificar credenciais.");
+      setLoading(false);
+    }
+  };
+
+  // ─── Login Step 2 (Valida código de 6 dígitos) ────────────────────────────
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = otpCode.replace(/\D/g, "");
+    if (cleanCode.length !== 6) {
+      setError("Digite os 6 dígitos enviados ao seu e-mail.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      const verRes = await fetch("/api/auth/2fa/verify-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: canonicalEmail || email.trim().toLowerCase(),
+          challengeId,
+          code: cleanCode,
+          context: "site",
+          rememberDevice: canRemember ? rememberDevice : false,
+        }),
+      });
+      const verData = await verRes.json();
+
+      if (!verRes.ok) {
+        setError(verData.error || "Código incorreto.");
+        setLoading(false);
+        return;
+      }
+
+      await finishSignIn(verData.canonicalEmail || canonicalEmail, verData.mfaProof);
+    } catch {
+      setError("Erro ao confirmar código.");
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || loading) return;
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const preRes = await fetch("/api/auth/2fa/pre-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: canonicalEmail || email.trim().toLowerCase(),
+          password,
+          context: "site",
+        }),
+      });
+      const preData = await preRes.json();
+      if (!preRes.ok) {
+        setError(preData.error || "Não foi possível reenviar o código.");
+      } else {
+        setChallengeId(preData.challengeId);
+        setOtpCode("");
+        setResendCooldown(30);
+        setSuccess("Novo código enviado para seu e-mail.");
+      }
+    } catch {
+      setError("Erro ao reenviar código.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -81,22 +209,18 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, phone, city, cpf }),
+        body: JSON.stringify({ name, email: email.trim().toLowerCase(), password, phone, city, cpf }),
       });
       if (!res.ok) {
         setError((await res.text()) || "Erro ao realizar cadastro.");
         setLoading(false);
         return;
       }
-      setSuccess("✅ Conta criada com sucesso!\n\n⚠️ Este cadastro é válido apenas para Europcar Brasil.\n\nUm e-mail de confirmação foi enviado para sua caixa de entrada.");
-      // Delay auto-login so the user can read the notice
-      await new Promise(resolve => setTimeout(resolve, 3500));
-      const result = await signIn("credentials", { email, password, redirect: false });
-      if (!result?.error) {
-        onLoginSuccess ? onLoginSuccess() : (onClose(), window.location.reload());
-      } else {
+      setSuccess("Conta criada com sucesso! Faça login para confirmar seu e-mail.");
+      setTimeout(() => {
         setView("login");
-      }
+        setLoading(false);
+      }, 2000);
     } catch {
       setError("Erro interno ao criar conta.");
       setLoading(false);
@@ -112,7 +236,7 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
       await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: forgotEmail }),
+        body: JSON.stringify({ email: forgotEmail.trim().toLowerCase() }),
       });
       setForgotSent(true);
     } catch {
@@ -135,9 +259,14 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
           <div className="w-12 h-12 bg-[#008d36] flex items-center justify-center font-black text-white text-2xl italic rounded-lg">E</div>
         </div>
 
-        {/* ── Titles ── */}
         <h2 className="text-xl font-black text-gray-900 mb-5 text-center">
-          {view === "login" ? "Acesse sua conta" : view === "register" ? "Crie sua conta" : "Recuperar senha"}
+          {view === "login"
+            ? "Acesse sua conta"
+            : view === "otp"
+            ? "Confirme seu código por e-mail"
+            : view === "register"
+            ? "Crie sua conta"
+            : "Recuperar senha"}
         </h2>
 
         {error && <div className="bg-red-50 text-red-600 border border-red-200 p-3 rounded-lg text-sm mb-4 font-bold text-center">{error}</div>}
@@ -149,23 +278,91 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">E-mail</label>
               <input type="email" required value={email} onChange={e => setEmail(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm" placeholder="seu@email.com"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="seu@email.com"/>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">Senha</label>
               <input type="password" required value={password} onChange={e => setPassword(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm" placeholder="••••••••"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="••••••••"/>
             </div>
             <div className="text-right">
-              <button type="button" onClick={() => { setView("forgot"); resetForm(); }}
+              <button type="button" onClick={() => { setForgotEmail(email); setView("forgot"); resetForm(); }}
                 className="text-xs text-[#008d36] hover:underline font-bold">
                 Esqueci minha senha
               </button>
             </div>
             <button type="submit" disabled={loading}
               className="w-full bg-[#008d36] hover:bg-[#007a2d] text-white font-bold py-3.5 rounded-lg transition-colors text-base disabled:opacity-50">
-              {loading ? "Acessando..." : "Fazer login"}
+              {loading ? "Verificando..." : "Fazer login"}
             </button>
+          </form>
+        )}
+
+        {/* ────────────────────── 2FA OTP ────────────────────── */}
+        {view === "otp" && (
+          <form onSubmit={handleVerifyOtp} className="space-y-4">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-center">
+              <p className="text-xs text-emerald-900 leading-relaxed">
+                Enviamos um código de segurança de <strong>6 dígitos</strong> para{" "}
+                <strong className="font-mono">{maskedEmail}</strong>.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1.5 text-center">
+                Código recebido por e-mail
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                autoFocus
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+                className="w-full border-2 border-gray-300 focus:border-[#008d36] rounded-xl px-4 py-3.5 text-center font-mono text-2xl font-black tracking-[0.45em] text-gray-900 outline-none"
+              />
+            </div>
+
+            {canRemember && (
+              <label className="flex items-center gap-2.5 text-xs text-gray-600 cursor-pointer select-none justify-center">
+                <input
+                  type="checkbox"
+                  checked={rememberDevice}
+                  onChange={(e) => setRememberDevice(e.target.checked)}
+                  className="w-4 h-4 accent-[#008d36] rounded"
+                />
+                <span>Lembrar este navegador por 30 dias</span>
+              </label>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading || otpCode.length !== 6}
+              className="w-full bg-[#008d36] hover:bg-[#007a2d] text-white font-bold py-3.5 rounded-lg transition-colors text-base disabled:opacity-50"
+            >
+              {loading ? "Confirmando..." : "Confirmar código e entrar"}
+            </button>
+
+            <div className="flex items-center justify-between text-xs font-bold pt-1">
+              <button
+                type="button"
+                onClick={() => { setView("login"); resetForm(); }}
+                className="text-gray-500 hover:text-gray-800"
+              >
+                ← Alterar e-mail
+              </button>
+              <button
+                type="button"
+                disabled={resendCooldown > 0 || loading}
+                onClick={handleResendOtp}
+                className="text-[#008d36] hover:underline disabled:text-gray-400 disabled:no-underline"
+              >
+                {resendCooldown > 0 ? `Reenviar em ${resendCooldown}s` : "Reenviar código"}
+              </button>
+            </div>
           </form>
         )}
 
@@ -175,40 +372,40 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">Nome completo *</label>
               <input type="text" required value={name} onChange={e => setName(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="Seu nome completo"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="Seu nome completo"/>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">E-mail *</label>
               <input type="email" required value={email} onChange={e => setEmail(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="seu@email.com"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="seu@email.com"/>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">Celular *</label>
               <div className="flex gap-2">
                 <select value={dialCode} onChange={e => setDialCode(e.target.value)}
-                  className="border border-gray-300 rounded-lg px-2 py-2.5 outline-none focus:border-[#008d36] text-sm bg-white shrink-0">
+                  className="border border-gray-300 rounded-lg px-2 py-2.5 outline-none focus:border-[#008d36] text-sm bg-white text-gray-900 shrink-0">
                   {COUNTRIES.map(c => (
                     <option key={c.code} value={c.dial}>{c.flag} {c.dial}</option>
                   ))}
                 </select>
                 <input type="tel" required value={phoneNum} onChange={e => setPhoneNum(e.target.value)}
-                  className="flex-1 border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="(11) 99999-9999"/>
+                  className="flex-1 border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="(11) 99999-9999"/>
               </div>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">Cidade de origem *</label>
               <input type="text" required value={city} onChange={e => setCity(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="São Paulo"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="São Paulo"/>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">CPF *</label>
               <input type="text" required value={cpf} onChange={e => setCpf(maskCPF(e.target.value))}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="000.000.000-00" maxLength={14}/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="000.000.000-00" maxLength={14}/>
             </div>
             <div>
               <label className="block text-sm font-bold text-gray-700 mb-1">Senha *</label>
               <input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm" placeholder="Mínimo 6 caracteres"/>
+                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="Mínimo 6 caracteres"/>
             </div>
             <button type="submit" disabled={loading}
               className="w-full bg-[#008d36] hover:bg-[#007a2d] text-white font-bold py-3.5 rounded-lg transition-colors text-base disabled:opacity-50 mt-2">
@@ -236,7 +433,7 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
                 <div>
                   <label className="block text-sm font-bold text-gray-700 mb-1">E-mail</label>
                   <input type="email" required value={forgotEmail} onChange={e => setForgotEmail(e.target.value)}
-                    className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm" placeholder="seu@email.com"/>
+                    className="w-full border border-gray-300 rounded-lg px-4 py-3 outline-none focus:border-[#008d36] text-sm text-gray-900" placeholder="seu@email.com"/>
                 </div>
                 <button type="submit" disabled={loading}
                   className="w-full bg-[#008d36] hover:bg-[#007a2d] text-white font-bold py-3.5 rounded-lg transition-colors disabled:opacity-50">
@@ -249,9 +446,6 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
 
         {/* ── Footer links ── */}
         <div className="mt-5 text-center text-sm text-gray-600">
-          {view === "login" && (
-            <>Ainda não tem conta? <button onClick={() => { setView("register"); resetForm(); }} className="font-bold text-[#008d36] hover:underline">Cadastre-se</button></>
-          )}
           {view === "register" && (
             <>Já tem uma conta? <button onClick={() => { setView("login"); resetForm(); }} className="font-bold text-[#008d36] hover:underline">Faça login</button></>
           )}

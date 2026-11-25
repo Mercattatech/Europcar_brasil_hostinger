@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 export const dynamic = 'force-dynamic';
 
 // GET /api/coupons/[id] — Detalhe completo do cupom
@@ -50,9 +51,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
 
 // PUT /api/coupons/[id] — Editar cupom
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Edição de cupom ${params.id}`);
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();
@@ -117,10 +117,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 }
 
 // DELETE /api/coupons/[id] — Excluir cupom (soft: status CLOSED)
-export async function DELETE(_req: Request, { params }: { params: { id: string } }) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Encerramento de cupom ${params.id}`);
+  if (stepUpErr) return stepUpErr;
 
   const coupon = await prisma.coupon.findUnique({ where: { id: params.id } });
   if (!coupon) return NextResponse.json({ error: 'Cupom não encontrado' }, { status: 404 });

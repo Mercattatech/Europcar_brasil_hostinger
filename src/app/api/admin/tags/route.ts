@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 
 
@@ -42,11 +41,10 @@ export async function GET() {
 const GA_ID_RE = /^G-[A-Z0-9]{6,16}$/;
 const GTM_ID_RE = /^GTM-[A-Z0-9]{5,12}$/;
 
-// POST — Salva/atualiza as tags (com validação estrita anti-injeção de scripts)
+// POST — Salva/atualiza as tags (com validação estrita anti-injeção de scripts + Step-Up 2FA)
 export async function POST(request: Request) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(request, 'TAGS_WRITE', 'Alteração de Tags GA4/GTM');
+   if (stepUpErr) return stepUpErr;
 
    try {
       const body = await request.json();

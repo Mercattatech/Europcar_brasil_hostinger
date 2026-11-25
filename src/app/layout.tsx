@@ -40,6 +40,7 @@ import Footer from "@/components/Footer";
 import MaintenanceGuard from "@/components/MaintenanceGuard";
 import GoogleTags from "@/components/GoogleTags";
 import CookieBanner from "@/components/CookieBanner";
+import GlobalTwoFactorInterceptor from "@/components/security/GlobalTwoFactorInterceptor";
 import { LanguageProvider } from "@/lib/i18n/LanguageContext";
 
 export default function RootLayout({
@@ -52,6 +53,7 @@ export default function RootLayout({
       <body className={`${inter.className} safe-top`}>
         <AuthProvider>
           <LanguageProvider>
+            <GlobalTwoFactorInterceptor />
             <MaintenanceGuard />
             <GoogleTags />
             {children}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useParams } from "next/navigation";
 
 const fmtBRL = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
@@ -20,16 +20,102 @@ export default function PortalParceiro() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"dashboard" | "sales" | "commissions" | "coupons">("dashboard");
 
-  useEffect(() => {
-    fetch(`/api/partner-portal?token=${token}`)
-      .then(r => r.json())
-      .then(d => {
-        if (d.error) setError(d.error);
-        else setData(d);
+  // 2FA state
+  const [requires2FA, setRequires2FA] = useState(false);
+  const [partnerName, setPartnerName] = useState("");
+  const [maskedEmail, setMaskedEmail] = useState<string | null>(null);
+  const [hasEmail, setHasEmail] = useState(true);
+  const [challengeId, setChallengeId] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpError, setOtpError] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+
+  const fetchPortal = useCallback(() => {
+    setLoading(true);
+    setError("");
+    fetch(`/api/partner-portal?token=${encodeURIComponent(token)}`)
+      .then(async (r) => {
+        const d = await r.json();
+        if (d.requires2FA) {
+          setRequires2FA(true);
+          setPartnerName(d.partnerName || "Parceiro");
+          setMaskedEmail(d.maskedEmail || null);
+          setHasEmail(Boolean(d.hasEmail));
+        } else if (!r.ok || d.error) {
+          setError(d.error || "Acesso negado.");
+        } else {
+          setRequires2FA(false);
+          setData(d);
+        }
       })
       .catch(() => setError("Erro ao carregar dados."))
       .finally(() => setLoading(false));
   }, [token]);
+
+  useEffect(() => {
+    fetchPortal();
+  }, [fetchPortal]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setInterval(() => setCooldown((p) => (p <= 1 ? 0 : p - 1)), 1000);
+    return () => clearInterval(t);
+  }, [cooldown]);
+
+  const requestPartnerCode = async () => {
+    setOtpLoading(true);
+    setOtpError("");
+    try {
+      const res = await fetch("/api/partner-portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, action: "request" }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setOtpError(d.error || "Não foi possível enviar o código.");
+      } else {
+        setChallengeId(d.challengeId);
+        if (d.maskedEmail) setMaskedEmail(d.maskedEmail);
+        setOtpCode("");
+        setCooldown(30);
+      }
+    } catch {
+      setOtpError("Erro de conexão ao solicitar código.");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  const verifyPartnerCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = otpCode.replace(/\D/g, "");
+    if (clean.length !== 6) {
+      setOtpError("Digite os 6 dígitos enviados ao seu e-mail.");
+      return;
+    }
+    setOtpLoading(true);
+    setOtpError("");
+    try {
+      const res = await fetch("/api/partner-portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, action: "verify", challengeId, code: clean }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setOtpError(d.error || "Código incorreto.");
+        setOtpLoading(false);
+        return;
+      }
+      setOtpLoading(false);
+      fetchPortal();
+    } catch {
+      setOtpError("Erro ao validar código.");
+      setOtpLoading(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -41,7 +127,7 @@ export default function PortalParceiro() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center p-4">
         <div className="bg-gray-900 border border-gray-800 rounded-2xl p-8 max-w-md text-center">
           <span className="text-4xl mb-4 block">🚫</span>
           <h1 className="text-xl font-black text-white mb-2">Acesso Negado</h1>
@@ -51,11 +137,91 @@ export default function PortalParceiro() {
     );
   }
 
+  if (requires2FA) {
+    return (
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center p-4">
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-8 max-w-md w-full shadow-2xl">
+          <div className="text-center mb-6">
+            <div className="w-12 h-12 bg-green-600/20 text-green-400 rounded-xl flex items-center justify-center mx-auto mb-3 text-2xl">
+              🔐
+            </div>
+            <h1 className="text-xl font-black text-white">Portal do Parceiro</h1>
+            <p className="text-sm text-gray-400 mt-1">{partnerName}</p>
+          </div>
+
+          {!hasEmail ? (
+            <div className="bg-amber-950/50 border border-amber-800 rounded-xl p-4 text-center text-amber-300 text-sm">
+              Sua conta de parceiro ainda não possui e-mail cadastrado para verificação de dois fatores. Solicite o cadastro ao time comercial da Europcar Brasil.
+            </div>
+          ) : !challengeId ? (
+            <div className="space-y-4">
+              <p className="text-sm text-gray-300 text-center leading-relaxed">
+                Para proteger suas comissões e relatórios, confirme o acesso com um código enviado para{" "}
+                <strong className="text-white font-mono">{maskedEmail}</strong>.
+              </p>
+              {otpError && (
+                <div className="bg-red-950/60 border border-red-800 text-red-300 p-3 rounded-lg text-xs font-bold text-center">
+                  {otpError}
+                </div>
+              )}
+              <button
+                onClick={requestPartnerCode}
+                disabled={otpLoading}
+                className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3.5 rounded-xl text-sm transition-colors disabled:opacity-50"
+              >
+                {otpLoading ? "Enviando código..." : "Enviar código de 6 dígitos por e-mail"}
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={verifyPartnerCode} className="space-y-4">
+              <p className="text-xs text-gray-400 text-center">
+                Digite o código enviado para <strong className="text-white font-mono">{maskedEmail}</strong>:
+              </p>
+              {otpError && (
+                <div className="bg-red-950/60 border border-red-800 text-red-300 p-3 rounded-lg text-xs font-bold text-center">
+                  {otpError}
+                </div>
+              )}
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                autoFocus
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+                className="w-full bg-gray-800 border-2 border-gray-700 focus:border-green-500 rounded-xl px-4 py-3.5 text-center font-mono text-2xl font-black tracking-[0.45em] text-white outline-none"
+              />
+              <button
+                type="submit"
+                disabled={otpLoading || otpCode.length !== 6}
+                className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3.5 rounded-xl text-sm transition-colors disabled:opacity-50"
+              >
+                {otpLoading ? "Verificando..." : "Confirmar e acessar painel"}
+              </button>
+              <div className="text-center">
+                <button
+                  type="button"
+                  disabled={cooldown > 0 || otpLoading}
+                  onClick={requestPartnerCode}
+                  className="text-xs font-bold text-green-400 hover:underline disabled:text-gray-500 disabled:no-underline"
+                >
+                  {cooldown > 0 ? `Reenviar código em ${cooldown}s` : "Reenviar código"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const { partner, coupons, sales, commissions, stats } = data;
 
   return (
     <div className="min-h-screen bg-gray-950">
-      {/* Header */}
       <header className="bg-gray-900 border-b border-gray-800 px-6 py-4">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -66,13 +232,12 @@ export default function PortalParceiro() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className="bg-green-600/20 text-green-400 px-3 py-1 rounded-full text-xs font-bold">Ativo</span>
+            <span className="bg-green-600/20 text-green-400 px-3 py-1 rounded-full text-xs font-bold">Ativo · 2FA</span>
           </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-        {/* KPIs */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
             { label: "Vendas", value: stats.totalSales, color: "text-cyan-400", icon: "📊" },
@@ -92,7 +257,6 @@ export default function PortalParceiro() {
           ))}
         </div>
 
-        {/* Tabs */}
         <div className="flex gap-1 border-b border-gray-800">
           {([
             ["dashboard", "📊 Visão Geral"],
@@ -107,10 +271,7 @@ export default function PortalParceiro() {
           ))}
         </div>
 
-        {/* Tab Content */}
         <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6">
-
-          {/* Dashboard */}
           {tab === "dashboard" && (
             <div className="space-y-6">
               <h2 className="text-lg font-bold text-white">Seus Cupons Ativos</h2>
@@ -145,7 +306,6 @@ export default function PortalParceiro() {
             </div>
           )}
 
-          {/* Cupons */}
           {tab === "coupons" && (
             <div className="space-y-4">
               <h2 className="text-lg font-bold text-white">Meus Cupons</h2>
@@ -173,7 +333,6 @@ export default function PortalParceiro() {
             </div>
           )}
 
-          {/* Sales */}
           {tab === "sales" && (
             <div>
               <h2 className="text-lg font-bold text-white mb-4">Minhas Vendas</h2>
@@ -197,11 +356,11 @@ export default function PortalParceiro() {
                         <td className="py-2 px-2 text-gray-400">{fmtDate(s.usedAt)}</td>
                         <td className="py-2 px-2 text-green-400 font-mono">{s.couponCodeSnapshot}</td>
                         <td className="py-2 px-2 text-gray-400">{s.customerNamePartial || "—"}</td>
-                        <td className="py-2 px-2">{fmtBRL(s.originalValue)}</td>
+                        <td className="py-2 px-2 text-gray-200">{fmtBRL(s.originalValue)}</td>
                         <td className="py-2 px-2 text-amber-400">-{fmtBRL(s.discountAmount)}</td>
                         <td className="py-2 px-2 text-green-400 font-bold">{fmtBRL(s.finalValue)}</td>
                         <td className="py-2 px-2 text-pink-400">{fmtBRL(s.commissionAmount || 0)}</td>
-                        <td className="py-2 px-2 text-[11px] font-bold">{statusLabels[s.status] || s.status}</td>
+                        <td className="py-2 px-2 text-[11px] font-bold text-gray-300">{statusLabels[s.status] || s.status}</td>
                       </tr>
                     ))}
                     {sales.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-gray-500">Nenhuma venda registrada.</td></tr>}
@@ -211,7 +370,6 @@ export default function PortalParceiro() {
             </div>
           )}
 
-          {/* Commissions */}
           {tab === "commissions" && (
             <div>
               <h2 className="text-lg font-bold text-white mb-4">Minhas Comissões</h2>
@@ -246,7 +404,6 @@ export default function PortalParceiro() {
           )}
         </div>
 
-        {/* Footer */}
         <div className="text-center py-6">
           <p className="text-[11px] text-gray-600">Europcar Brasil · Portal do Parceiro</p>
         </div>

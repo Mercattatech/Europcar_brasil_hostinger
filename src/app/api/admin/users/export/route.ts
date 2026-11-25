@@ -1,17 +1,12 @@
 import { NextResponse } from 'next/server';
-import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
-
-
 export async function GET(req: Request) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(req, 'EXPORT_DATA', 'Exportação CSV de usuários e reservas');
+   if (stepUpErr) return stepUpErr;
 
    try {
       // 1. Fetch all users

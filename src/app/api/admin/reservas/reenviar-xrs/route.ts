@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/authOptions';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
-import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,10 +21,8 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: Request) {
   try {
-    // -- Autenticacao: apenas admins validados no banco podem reenviar ao XRS --
-    if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Acesso negado. Apenas administradores.' }, { status: 403 });
-    }
+    const stepUpErr = await requireStepUp2FA(request, 'RESERVATIONS_WRITE', 'Reenvio manual de reserva ao XRS');
+    if (stepUpErr) return stepUpErr;
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
       return NextResponse.json({ error: 'Nao autenticado.' }, { status: 401 });

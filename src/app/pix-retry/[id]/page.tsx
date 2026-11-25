@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useParams } from "next/navigation";
+import CheckoutSecurityPopup from "@/components/checkout/CheckoutSecurityPopup";
 
 export default function PixRetryPage() {
   const params = useParams();
@@ -193,6 +194,8 @@ export default function PixRetryPage() {
           <p className="text-gray-400 text-xs">© {new Date().getFullYear()} Europcar Brasil · Todos os direitos reservados</p>
         </div>
       </div>
+
+      <CheckoutSecurityPopup paymentMethod="PIX" pixActive={Boolean(pixData && !paid)} />
     </div>
   );
 }

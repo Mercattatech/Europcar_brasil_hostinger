@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { isSellerRole, normalizeUserRole } from '@/lib/sellerCommission';
+import { isOwnerAccountEmail, requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,14 +29,16 @@ export async function GET() {
       if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       const users = await prisma.user.findMany({ select: SAFE_USER_SELECT, orderBy: { createdAt: 'desc' } });
       return NextResponse.json(users);
-   } catch (error) {
+   } catch {
       return NextResponse.json({ error: 'Erro ao buscar' }, { status: 500 });
    }
 }
 
 export async function POST(req: Request) {
    try {
-      if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', 'Criação de usuário no painel');
+      if (stepUpErr) return stepUpErr;
+
       const body = await req.json();
       const { name, password, phone, cpf, commissionType, commissionValue, pixKey, sellerNotes } = body;
       const email = String(body.email || '').trim().toLowerCase();
@@ -45,7 +48,9 @@ export async function POST(req: Request) {
          return NextResponse.json({ error: 'E-mail e senha são obrigatórios' }, { status: 400 });
       }
 
-      const exist = await prisma.user.findUnique({ where: { email } });
+      const exist = await prisma.user.findFirst({
+         where: { email: { equals: email, mode: 'insensitive' } }
+      });
       if (exist) {
          return NextResponse.json({ error: 'E-mail já cadastrado' }, { status: 400 });
       }
@@ -70,7 +75,8 @@ export async function POST(req: Request) {
             ...(phone !== undefined ? { phone: phone || null } : {}),
             ...(cpf !== undefined ? { cpf: cpf || null } : {}),
             ...sellerFields,
-         }
+         },
+         select: SAFE_USER_SELECT,
       });
 
       return NextResponse.json(user);
@@ -80,21 +86,33 @@ export async function POST(req: Request) {
    }
 }
 
-// Keeping PUT just in case something still uses it, but we prefer PATCH on [id]
 export async function PUT(req: Request) {
    try {
-      if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', 'Atualização de usuário via PUT');
+      if (stepUpErr) return stepUpErr;
+
       const { id, role, email, name } = await req.json();
+      const target = await prisma.user.findUnique({ where: { id } });
+      if (!target) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
+
+      if (isOwnerAccountEmail(target.email)) {
+         return NextResponse.json(
+            { error: 'A conta proprietária principal é protegida contra alterações por esta rota.' },
+            { status: 403 }
+         );
+      }
+
       const updateData: any = {};
       if (role !== undefined) updateData.role = normalizeUserRole(role);
       if (name !== undefined) updateData.name = name;
       if (email !== undefined) updateData.email = String(email).trim().toLowerCase();
       const updatedUser = await prisma.user.update({
          where: { id },
-         data: updateData
+         data: updateData,
+         select: SAFE_USER_SELECT,
       });
       return NextResponse.json(updatedUser);
-   } catch (error) {
+   } catch {
       return NextResponse.json({ error: 'Erro ao atualizar usuário' }, { status: 500 });
    }
 }

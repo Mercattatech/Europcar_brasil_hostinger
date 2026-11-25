@@ -1,18 +1,21 @@
 import { NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
 import prisma from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
-import { checkAdmin } from '@/lib/checkAdmin';
+import { authOptions } from '@/lib/authOptions';
 import { isSellerRole, normalizeUserRole } from '@/lib/sellerCommission';
+import { isOwnerAccountEmail, requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
 
 // PATCH /api/admin/users/[id] - Update user (role, seller commission fields, status, password, name, email)
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', `Edição de usuário ID ${params.id}`);
+   if (stepUpErr) return stepUpErr;
 
    try {
+      const session = await getServerSession(authOptions);
+      const actorEmail = (session?.user?.email || '').trim().toLowerCase();
       const body = await req.json();
       const updateData: any = {};
 
@@ -22,6 +25,34 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
       if (!currentUser) {
          return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
+      }
+
+      // Trava imutável da conta proprietária principal (grupomercatta@gmail.com)
+      if (isOwnerAccountEmail(currentUser.email)) {
+         if (!isOwnerAccountEmail(actorEmail)) {
+            return NextResponse.json(
+               { error: 'Apenas o próprio titular da conta proprietária pode editá-la.' },
+               { status: 403 }
+            );
+         }
+         if (body.status === 'BLOCKED') {
+            return NextResponse.json(
+               { error: 'A conta proprietária principal não pode ser bloqueada.' },
+               { status: 403 }
+            );
+         }
+         if (body.role !== undefined && normalizeUserRole(body.role) !== 'ADMIN' && normalizeUserRole(body.role) !== 'VENDEDOR_ADMIN') {
+            return NextResponse.json(
+               { error: 'A conta proprietária principal não pode ter permissão de Admin removida.' },
+               { status: 403 }
+            );
+         }
+         if (body.email !== undefined && String(body.email).trim().toLowerCase() !== currentUser.email?.trim().toLowerCase()) {
+            return NextResponse.json(
+               { error: 'O e-mail da conta proprietária principal é protegido e não pode ser alterado pelo painel.' },
+               { status: 403 }
+            );
+         }
       }
 
       if (body.role !== undefined) {
@@ -174,11 +205,18 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
 // DELETE /api/admin/users/[id] - Delete user and all related data
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-   if (!(await checkAdmin())) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-   }
+   const stepUpErr = await requireStepUp2FA(req, 'USERS_WRITE', `Exclusão de usuário ID ${params.id}`);
+   if (stepUpErr) return stepUpErr;
 
    try {
+      const target = await prisma.user.findUnique({ where: { id: params.id }, select: { email: true } });
+      if (target && isOwnerAccountEmail(target.email)) {
+         return NextResponse.json(
+            { error: 'A conta proprietária principal não pode ser excluída.' },
+            { status: 403 }
+         );
+      }
+
       // Desvincula links de pagamento antes da exclusão para evitar erro de chave estrangeira
       await prisma.paymentLink.updateMany({ where: { sellerId: params.id }, data: { sellerId: null } }).catch(() => {});
       await prisma.session.deleteMany({ where: { userId: params.id } });

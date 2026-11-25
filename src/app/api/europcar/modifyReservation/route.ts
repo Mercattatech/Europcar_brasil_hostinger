@@ -5,6 +5,8 @@ import { callXRS } from '@/lib/europcar/xrsClient';
 import { isValidXRSDate, isValidXRSTime } from '@/lib/europcar/validate';
 import { escapeXml } from '@/lib/europcar/xmlEscape';
 import { checkReservationAccess } from '@/lib/europcar/ownership';
+import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA, verifyReservationActionToken } from '@/lib/security/twoFactor';
 import prisma from '@/lib/prisma';
 import { sendTransactionalEmail } from '@/lib/emailService';
 export const dynamic = 'force-dynamic';
@@ -25,8 +27,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'resNumber é obrigatório para modificação' }, { status: 400 });
     }
 
-    // Admin bypass: skip ownership check when called from admin panel
-    const isAdminCall = request.headers.get('x-admin-modify') === 'true';
+    // Admin call: exige sessão Admin real no banco + Step-Up 2FA (nunca confiar apenas no header x-admin-modify)
+    const wantsAdminBypass = request.headers.get('x-admin-modify') === 'true';
+    let isAdminCall = false;
+
+    if (wantsAdminBypass) {
+      if (!(await checkAdmin())) {
+        return NextResponse.json({ error: 'Acesso administrativo não autorizado.' }, { status: 401 });
+      }
+      const stepUpErr = await requireStepUp2FA(request, 'RESERVATIONS_WRITE', `Modificação administrativa da reserva ${resNumber}`);
+      if (stepUpErr) return stepUpErr;
+      isAdminCall = true;
+    }
 
     if (!isAdminCall) {
       const session = await getServerSession(authOptions);
@@ -36,6 +48,23 @@ export async function POST(request: Request) {
       const access = await checkReservationAccess(resNumber, { sessionEmail: session.user.email });
       if (!access.ok) {
         return NextResponse.json({ error: access.error }, { status: access.status });
+      }
+
+      const ownerEmail = session.user.email.trim().toLowerCase();
+      const actionToken =
+        request.headers.get('x-reservation-2fa-token')?.trim() ||
+        String(body.reservationActionToken || '').trim();
+
+      if (!verifyReservationActionToken(actionToken, ownerEmail, resNumber)) {
+        return NextResponse.json(
+          {
+            error: 'Confirme o código de 6 dígitos enviado para seu e-mail antes de alterar a reserva.',
+            code: 'RESERVATION_2FA_REQUIRED',
+            resNumber,
+            email: ownerEmail,
+          },
+          { status: 428 }
+        );
       }
 
       // Impedir modificação se o veículo já foi retirado, entregue ou cancelado

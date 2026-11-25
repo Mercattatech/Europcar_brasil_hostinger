@@ -1,13 +1,12 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
-import { checkAdmin } from '@/lib/checkAdmin';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 export const dynamic = 'force-dynamic';
 
 // POST /api/commissions/[id] — Atualizar status da comissão (release, pay, cancel)
 export async function POST(req: Request, { params }: { params: { id: string } }) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Atualização de comissão ${params.id}`);
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await req.json();

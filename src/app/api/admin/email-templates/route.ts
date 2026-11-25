@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 
 
@@ -23,7 +22,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  if (!(await checkAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const stepUpErr = await requireStepUp2FA(request, 'EMAIL_CONFIG', 'Atualização de templates/gatilhos de e-mail');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const body = await request.json();

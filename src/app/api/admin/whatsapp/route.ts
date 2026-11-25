@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { checkAdmin as assertAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 /**
  * GET /api/admin/whatsapp?key=TOKEN
@@ -31,9 +32,8 @@ export async function GET(request: Request) {
  * Salva uma configuração WhatsApp
  */
 export async function POST(request: Request) {
-  if (!(await assertAdmin())) {
-    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(request, 'EMAIL_CONFIG', 'Atualização de configuração WhatsApp');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const { key, value } = await request.json();

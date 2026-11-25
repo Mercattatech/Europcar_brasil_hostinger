@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/authOptions';
+import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 const MARGIN_KEY = 'eto_margin_percent';
 const ZERO_MARGIN_KEY = 'eto_zero_excess_margin_percent';
@@ -99,11 +97,10 @@ function ptZeroPtPercentNotNull(val: number | null): boolean {
   return val !== null;
 }
 
-// POST — admin only
+// POST — admin only + Step-Up 2FA
 export async function POST(request: Request) {
-  if (!(await checkAdmin())) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const stepUpErr = await requireStepUp2FA(request, 'COMMERCIAL_WRITE', 'Alteração de margem ETO');
+  if (stepUpErr) return stepUpErr;
 
   try {
     const { country, percent, zeroExcessPercent } = await request.json();

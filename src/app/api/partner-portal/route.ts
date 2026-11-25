@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import {
+  createAndSendChallenge,
+  getClientMeta,
+  maskEmail,
+  PARTNER_PORTAL_COOKIE,
+  signPartnerPortalToken,
+  verifyChallengeCode,
+  verifyPartnerPortalCookie,
+} from '@/lib/security/twoFactor';
+
 export const dynamic = 'force-dynamic';
 
-// GET /api/partner-portal?token=xxx — Dashboard + dados do parceiro
+// GET /api/partner-portal?token=xxx — Dashboard + dados do parceiro (exige 2FA por e-mail)
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const token = searchParams.get('token');
@@ -48,7 +58,20 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Acesso desativado. Contate o administrador.' }, { status: 403 });
   }
 
-  // Agregar stats
+  // Exige validação 2FA por e-mail antes de liberar dados financeiros/vendas do parceiro
+  const isVerified = verifyPartnerPortalCookie(req.headers.get('cookie'), partner.id);
+  if (!isVerified) {
+    return NextResponse.json(
+      {
+        requires2FA: true,
+        partnerName: partner.tradeName || partner.name,
+        hasEmail: Boolean(partner.email),
+        maskedEmail: partner.email ? maskEmail(partner.email) : null,
+      },
+      { status: 401 }
+    );
+  }
+
   const salesAgg = await prisma.couponUsage.aggregate({
     where: { partnerId: partner.id, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
     _sum: { finalValue: true, discountAmount: true, commissionAmount: true },
@@ -87,4 +110,89 @@ export async function GET(req: Request) {
       commissionPending: commPending._sum.amount || 0,
     },
   });
+}
+
+// POST /api/partner-portal — Solicita e valida código 2FA por e-mail do parceiro
+export async function POST(req: Request) {
+  try {
+    const body = await req.json();
+    const token = String(body.token || '').trim();
+    const action = body.action === 'verify' ? 'verify' : 'request';
+
+    if (!token) {
+      return NextResponse.json({ error: 'Token inválido.' }, { status: 400 });
+    }
+
+    const partner = await prisma.partner.findUnique({
+      where: { referralToken: token },
+      select: { id: true, name: true, tradeName: true, email: true, status: true },
+    });
+
+    if (!partner || partner.status !== 'ACTIVE') {
+      return NextResponse.json({ error: 'Parceiro não encontrado ou inativo.' }, { status: 403 });
+    }
+
+    if (!partner.email) {
+      return NextResponse.json(
+        { error: 'Este parceiro não possui e-mail cadastrado. Solicite a atualização ao administrador.' },
+        { status: 400 }
+      );
+    }
+
+    const { ipAddress, userAgent } = getClientMeta(req);
+    const scope = `PARTNER:${partner.id}`;
+
+    if (action === 'request') {
+      const challenge = await createAndSendChallenge({
+        email: partner.email,
+        recipientName: partner.tradeName || partner.name,
+        purpose: 'PARTNER_PORTAL',
+        actionScope: scope,
+        purposeLabel: 'Acesso ao Portal do Parceiro Europcar',
+        ttlSeconds: 600,
+        ipAddress,
+        userAgent,
+      });
+
+      if (!challenge.ok) {
+        return NextResponse.json({ error: challenge.error }, { status: challenge.status });
+      }
+
+      return NextResponse.json({
+        ok: true,
+        challengeId: challenge.challengeId,
+        maskedEmail: challenge.maskedEmail,
+      });
+    }
+
+    const challengeId = String(body.challengeId || '').trim();
+    const code = String(body.code || '').trim();
+    const verified = await verifyChallengeCode({
+      challengeId,
+      email: partner.email,
+      code,
+      expectedPurpose: 'PARTNER_PORTAL',
+      expectedScope: scope,
+      ipAddress,
+      userAgent,
+    });
+
+    if (!verified.ok) {
+      return NextResponse.json({ error: verified.error }, { status: verified.status });
+    }
+
+    const cookieVal = signPartnerPortalToken({ partnerId: partner.id, email: partner.email });
+    const response = NextResponse.json({ ok: true });
+    response.cookies.set(PARTNER_PORTAL_COOKIE, cookieVal, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 60 * 60 * 12,
+      path: '/',
+    });
+    return response;
+  } catch (err: any) {
+    console.error('[PartnerPortal 2FA] Erro:', err?.message);
+    return NextResponse.json({ error: 'Erro interno na verificação.' }, { status: 500 });
+  }
 }
