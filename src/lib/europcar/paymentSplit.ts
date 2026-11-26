@@ -141,6 +141,7 @@ export const CHARGE_DESC_PT: Record<string, string> = {
   'THEFT PROTECTION': 'Proteção contra roubo',
   'LICENSES & FEES': 'Taxas e licenças',
   'HIGH SEASON SURCHARGE': 'Sobretaxa de alta temporada',
+  'ENVIRONMENTAL CONTRIBUTION': 'Contribuição ambiental',
 };
 
 /** chrgTy que nunca vão para a lista "Incluso" mesmo a 0,00 (IVA, diárias, km livre) */

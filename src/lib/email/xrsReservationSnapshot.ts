@@ -92,7 +92,7 @@ export function extractSnapshotFromXrsReservation(raw: any): XrsSnapshot {
       if (pct > 0 && pct <= 100) snapshot.vatPercent = pct;
     }
   }
-  const NOT_PROTECTION = /FEE|TAX|VAT|^LAF$|^APF|^APT|^APS|^ASF|^YSC|^HS|RELOC|ONEWAY|DELIVER|COLLECT/;
+  const NOT_PROTECTION = /FEE|TAX|VAT|^LAF$|^APF|^APT|^APS|^ASF|^YSC|^HS|RELOC|ONEWAY|DELIVER|COLLECT|^ECOLOGIC$/;
   const seenIns = new Set<string>();
   for (const node of insNodes) {
     const a = node?.$ || node || {};
@@ -104,8 +104,8 @@ export function extractSnapshotFromXrsReservation(raw: any): XrsSnapshot {
     if (!code || seenIns.has(code)) continue;
     const type = String(a.type || '').toUpperCase();
     const isKnownProtection = PROTECTION_CODES.has(code);
-    // Taxas/sobretaxas (aeroporto, alta temporada, LAF, one-way...) não são proteções
-    if (!isKnownProtection && NOT_PROTECTION.test(code)) continue;
+    // Taxas/sobretaxas obrigatórias (aeroporto, alta temporada, LAF, ECOLOGIC, one-way...) não são proteções opcionais contratadas
+    if (!isKnownProtection && (NOT_PROTECTION.test(code) || type === 'M')) continue;
     // Contratada?
     const selected = type === 'I' || chargeCodes.has(code) || String(a.includedInTotal || '').toUpperCase() === 'Y';
     if (!selected) continue;

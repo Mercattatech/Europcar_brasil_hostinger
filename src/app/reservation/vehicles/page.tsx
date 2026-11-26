@@ -3262,7 +3262,7 @@ function VehiclesContent() {
                     };
                     // ── Tier classification of insurance codes ────────────────────────────
                     const MEDIUM_CODES = new Set(['RSA', 'WWI', 'APP', 'INTERIOR', 'AWC', 'PEP', 'THW', 'STHW', 'MEDIUM', 'PAI']);
-                    const PREMIUM_CODES = new Set(['SCDW', 'SPCDW', 'SPTHW', 'PREMIUM', 'PREMPLUS', 'PREMPRE', 'ECOLOGIC']);
+                    const PREMIUM_CODES = new Set(['SCDW', 'SPCDW', 'SPTHW', 'PREMIUM', 'PREMPLUS', 'PREMPRE']);
 
                     const includedIns  = quoteInsurances.filter((ins: any) => ins.type === 'I');
                     const optionalIns  = quoteInsurances.filter((ins: any) => ins.type === 'O' && ins.code !== 'SL');
