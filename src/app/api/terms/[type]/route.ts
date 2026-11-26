@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import { isTrustedTermsUrl } from '@/lib/termsUrlPolicy';
+import { detectKind, KIND_MIME } from '@/lib/termsSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,46 +11,65 @@ const typeToKey: Record<string, string> = {
   brasil: 'terms_doc_BRASIL_ONLINE',
 };
 
-// GET /api/terms/[type] — serve the raw file (PDF/DOC) for browser viewing
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+  'Cache-Control': 'no-cache, must-revalidate',
+  'Referrer-Policy': 'no-referrer',
+};
+
+function blocked(message: string, status = 404) {
+  return NextResponse.json({ error: message }, { status, headers: SECURITY_HEADERS });
+}
+
+// GET /api/terms/[type] — serve o documento somente se for PDF/DOC/DOCX verdadeiro ou link oficial Europcar
 export async function GET(_req: Request, { params }: { params: { type: string } }) {
   try {
     const dbKey = typeToKey[params.type?.toLowerCase()];
-    if (!dbKey) {
-      return NextResponse.json({ error: 'Tipo inválido' }, { status: 404 });
-    }
+    if (!dbKey) return blocked('Tipo inválido');
 
     const block = await prisma.contentBlock.findUnique({ where: { key: dbKey } });
-    if (!block) {
-      return NextResponse.json({ error: 'Documento não encontrado. Faça upload no painel administrativo.' }, { status: 404 });
-    }
+    if (!block) return blocked('Documento não encontrado.');
 
     let parsed: any;
     try {
       parsed = JSON.parse(block.value_ptBR);
     } catch {
-      return NextResponse.json({ error: 'Documento inválido no banco.' }, { status: 500 });
+      return blocked('Documento indisponível.', 500);
     }
 
-    // If it's an external link, redirect
     if (parsed.mimeType === 'text/uri-list' || parsed.fileData === 'EXTERNAL_LINK') {
-      return NextResponse.redirect(parsed.fileName);
+      if (!isTrustedTermsUrl(parsed.fileName)) {
+        console.warn('[terms] Redirecionamento bloqueado para link não oficial:', parsed.fileName);
+        return blocked('Documento temporariamente indisponível.');
+      }
+      return NextResponse.redirect(parsed.fileName, { status: 302, headers: SECURITY_HEADERS });
     }
 
-    const buffer = Buffer.from(parsed.fileData, 'base64');
-    // Encode filename for Content-Disposition (RFC 5987) to support non-ASCII chars
-    const safeFileName = parsed.fileName.replace(/[^\x00-\x7F]/g, '_');
-    const encodedFileName = encodeURIComponent(parsed.fileName);
+    const buffer = Buffer.from(String(parsed.fileData || ''), 'base64');
+    const kind = detectKind(buffer);
+    if (!kind) {
+      // Nunca servir HTML/SVG/JS disfarçado de termo a partir do domínio europcar.com.br
+      console.warn('[terms] Arquivo bloqueado (assinatura inválida) em', dbKey);
+      return blocked('Documento temporariamente indisponível.');
+    }
+
+    const realMime = KIND_MIME[kind];
+    const baseName = String(parsed.fileName || `termos.${kind}`).replace(/[\r\n"]/g, '');
+    const asciiName = baseName.replace(/[^\x20-\x7E]/g, '_');
+    const disposition = kind === 'pdf' ? 'inline' : 'attachment';
 
     return new NextResponse(buffer, {
       status: 200,
       headers: {
-        'Content-Type': parsed.mimeType || 'application/pdf',
-        'Content-Disposition': `inline; filename="${safeFileName}"; filename*=UTF-8''${encodedFileName}`,
+        ...SECURITY_HEADERS,
+        'Content-Type': realMime,
+        'Content-Disposition': `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(baseName)}`,
         'Content-Length': buffer.length.toString(),
-        'Cache-Control': 'public, max-age=3600',
       },
     });
   } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    console.error('[GET /api/terms]', e?.message);
+    return blocked('Erro ao carregar documento.', 500);
   }
 }

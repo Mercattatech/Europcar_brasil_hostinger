@@ -8,6 +8,7 @@ import { calculateRentalDays, formatRentalDays } from "@/lib/europcar/rentalDura
 import { isZeroExcessBooking } from "@/lib/europcar/protectionSummary";
 import PaymentSplitBlocks from "@/components/checkout/PaymentSplitBlocks";
 import CheckoutSecurityPopup from "@/components/checkout/CheckoutSecurityPopup";
+import { safeTermsHref } from "@/lib/termsUrlPolicy";
 import { useEtoPaymentSplit } from "./usePaymentSplit";
 
 // Helper: detecta se um item representa correntes para neve
@@ -509,7 +510,7 @@ export default function CheckoutPage() {
           setTermsAvailable({
             reserva: data.some((d: any) => d.type === 'RESERVA'),
             pais: !!paisDoc,
-            paisUrl: paisDoc?.mimeType === 'text/uri-list' ? paisDoc.fileName : '/api/terms/pais',
+            paisUrl: paisDoc?.mimeType === 'text/uri-list' ? safeTermsHref(paisDoc.fileName, '/api/terms/pais') : '/api/terms/pais',
             brasil: data.some((d: any) => d.type === 'BRASIL_ONLINE'),
           });
         }
@@ -1998,7 +1999,7 @@ export default function CheckoutPage() {
                 />
                 <span className="text-sm text-gray-700 group-hover:text-gray-900 transition-colors">
                   Li e aceito os{' '}
-                  <a href={termsAvailable.paisUrl || "/api/terms/pais"} target="_blank" rel="noopener noreferrer" className="text-[#008d36] font-bold underline hover:text-[#006d28]">
+                  <a href={safeTermsHref(termsAvailable.paisUrl, "/api/terms/pais")} target="_blank" rel="noopener noreferrer" className="text-[#008d36] font-bold underline hover:text-[#006d28]">
                     Termos e Condições do País
                   </a>
                   {' '}onde a reserva está sendo realizada

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { isTrustedTermsUrl } from '@/lib/termsUrlPolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +50,20 @@ export async function POST(request: Request) {
       const { key, value } = body;
       if (!key) return NextResponse.json({ error: 'Key is required' }, { status: 400 });
 
-      const scope = isEmailInfraKey(String(key)) ? 'EMAIL_CONFIG' : 'SITE_POPUP_WRITE';
+      // Link da Política de Privacidade: somente PDF interno (/uploads) ou domínio oficial Europcar
+      if (String(key) === 'PRIVACY_POLICY_URL') {
+         const v = String(value ?? '').trim();
+         if (v && !isTrustedTermsUrl(v)) {
+            return NextResponse.json(
+               { error: 'Link da Política de Privacidade recusado: use o upload de PDF ou um link HTTPS de domínio oficial Europcar.' },
+               { status: 400 }
+            );
+         }
+      }
+
+      const scope = String(key) === 'PRIVACY_POLICY_URL'
+         ? 'TERMS_WRITE'
+         : isEmailInfraKey(String(key)) ? 'EMAIL_CONFIG' : 'SITE_POPUP_WRITE';
       const stepUpErr = await requireStepUp2FA(request, scope, `Alteração de ContentBlock: ${key}`);
       if (stepUpErr) return stepUpErr;
 

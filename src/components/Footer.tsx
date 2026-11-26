@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
+import { safeTermsHref } from "@/lib/termsUrlPolicy";
 
 export default function Footer() {
   const year = new Date().getFullYear();
@@ -18,7 +19,7 @@ export default function Footer() {
           setTermsAvailable({
             reserva: data.some((d: any) => d.type === 'RESERVA'),
             pais: !!paisDoc,
-            paisUrl: paisDoc?.mimeType === 'text/uri-list' ? paisDoc.fileName : '/api/terms/pais',
+            paisUrl: paisDoc?.mimeType === 'text/uri-list' ? safeTermsHref(paisDoc.fileName, '/api/terms/pais') : '/api/terms/pais',
             brasil: data.some((d: any) => d.type === 'BRASIL_ONLINE'),
           });
         }

@@ -26,6 +26,7 @@ export type StepUpScope =
   | 'RESERVATIONS_WRITE'
   | 'COMMERCIAL_WRITE'
   | 'SITE_POPUP_WRITE'
+  | 'TERMS_WRITE'
   | 'PROFILE_CHANGE';
 
 export interface StepUpScopePolicy {
@@ -104,6 +105,13 @@ export const STEP_UP_POLICIES: Record<StepUpScope, StepUpScopePolicy> = {
     label: 'Alteração de margens ETO, comissões, cupons ou parceiros',
     singleUse: false,
     ttlSeconds: 600, // Janela operacional de 10 minutos
+    notifyOwner: true,
+    adminOnly: true,
+  },
+  TERMS_WRITE: {
+    label: 'Substituição de Termos e Condições / Política de Privacidade (arquivos e links)',
+    singleUse: true,
+    ttlSeconds: 300,
     notifyOwner: true,
     adminOnly: true,
   },
