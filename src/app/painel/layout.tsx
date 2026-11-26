@@ -46,6 +46,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel/config", label: "Config Pagamento", icon: "💳" },
       { href: "/painel/tags", label: "Tags & Rastreamento", icon: "🏁" },
       { href: "/painel/xrs-monitor", label: "Monitor XRS", icon: "🛰️" },
+      { href: "/painel/mcp", label: "Central MCP (IA)", icon: "🔌" },
       { href: "/painel/logs-xrs", label: "XRS Debugger", icon: "🔍" },
       { href: "/painel/logs", label: "Logs Cielo", icon: "📄" },
       { href: "/painel/chamados", label: "Chamados Dev", icon: "🎫" },

@@ -771,3 +771,25 @@ model SecurityAuditLog {
 }
 
 
+
+// ── Tokens individuais de acesso ao MCP (um por usuário, revogáveis, com log) ──
+model McpToken {
+  id          String    @id @default(uuid())
+  name        String
+  tokenHash   String    @unique
+  tokenPrefix String
+  userId      String
+  userEmail   String
+  createdBy   String
+  scope       String    @default("READ") // READ | WRITE
+  allowedIps  String    @default("")
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  revokedBy   String?
+  lastUsedAt  DateTime?
+  lastUsedIp  String?
+  useCount    Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([userId])
+}

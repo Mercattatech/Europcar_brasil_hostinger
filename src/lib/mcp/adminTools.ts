@@ -1,0 +1,419 @@
+import prisma from '@/lib/prisma';
+import type { AIToolDefinition } from '@/lib/ai/aiTools';
+import { CHECKOUT_POPUPS_BLOCK_KEY, getPopupScheduleStatus, type CheckoutPopupItem } from '@/lib/checkoutPopups';
+import { evaluateStoredTerms, TERMS_TYPES } from '@/lib/termsSecurity';
+
+export interface AdminToolContext {
+  actorEmail: string;
+  tokenName: string;
+}
+
+const MARGIN_KEY = 'eto_margin_percent';
+const ZERO_MARGIN_KEY = 'eto_zero_excess_margin_percent';
+const NOT_SOLD = ['PENDING_PIX', 'CANCELLED', 'CANCELLED_GREENWAY', 'ON_REQUEST_REJECTED'];
+
+/** Ferramentas administrativas adicionais do MCP (além do catálogo original em aiTools.ts). */
+export const ADMIN_TOOLS_DEFINITIONS: AIToolDefinition[] = [
+  {
+    name: 'consultar_markup',
+    description: 'Mostra o percentual de markup (margem ETO) aplicado às tarifas "Pagar agora" — o mesmo de /painel/margem: global, Portugal (PT) e Itália (IT), com e sem Franquia Zero.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'alterar_markup',
+    description: 'Altera o percentual de markup (margem ETO) do painel /painel/margem. Use pais=GLOBAL para todos os destinos, ou PT / IT para um país específico. Para um país voltar a seguir o global, envie usarGlobal=true. Afeta imediatamente os preços exibidos no site.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pais: { type: 'string', enum: ['GLOBAL', 'PT', 'IT'], description: 'Escopo do markup (padrão GLOBAL).' },
+        percentual: { type: 'number', description: 'Novo markup em % para tarifas com franquia (ex.: 12 = 12%). Entre 0 e 100.' },
+        percentualFranquiaZero: { type: 'number', description: 'Novo markup em % para tarifas Franquia Zero. Entre 0 e 100.' },
+        usarGlobal: { type: 'boolean', description: 'Somente para PT/IT: remove a personalização e volta a usar o markup global.' },
+      },
+    },
+  },
+  {
+    name: 'resumo_dashboard',
+    description: 'Resumo executivo de hoje, ontem e do mês atual (horário de Brasília): reservas criadas, vendas confirmadas, faturamento em R$, PIX pendentes e cancelamentos.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'listar_pix_pendentes',
+    description: 'Lista reservas com PIX gerado e ainda não pago nas últimas horas (padrão 48h), com cliente, valor e horário — útil para recuperação de vendas.',
+    inputSchema: {
+      type: 'object',
+      properties: { horas: { type: 'number', description: 'Janela em horas (padrão 48, máximo 720).' } },
+    },
+  },
+  {
+    name: 'status_monitor_xrs',
+    description: 'Mostra a saúde da integração com a Europcar (XRS): status do monitor, último erro e quantidade de erros na última hora.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'listar_usuarios_admin',
+    description: 'Lista os usuários com acesso ao painel (ADMIN, VENDEDOR_ADMIN e VENDEDOR): nome, e-mail, perfil, status e última alteração.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'alterar_status_cupom',
+    description: 'Ativa, pausa ou encerra um cupom de desconto pelo código.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        codigo: { type: 'string', description: 'Código do cupom (ex.: EUROPCAR10).' },
+        status: { type: 'string', enum: ['ACTIVE', 'PAUSED', 'CLOSED'], description: 'Novo status.' },
+      },
+      required: ['codigo', 'status'],
+    },
+  },
+  {
+    name: 'consultar_popups_checkout',
+    description: 'Lista os avisos/popups da tela de pagamento (/painel/conteudo-site) com status (no ar, programado, encerrado, pausado) e período.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'ativar_desativar_popup',
+    description: 'Liga ou desliga um popup da tela de pagamento pelo ID (veja consultar_popups_checkout).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID do popup.' },
+        ativo: { type: 'boolean', description: 'true para ativar, false para pausar.' },
+      },
+      required: ['id', 'ativo'],
+    },
+  },
+  {
+    name: 'consultar_termos_status',
+    description: 'Verifica os Termos e Condições publicados (Reserva, País de Destino, Brasil): arquivo/link atual, quem enviou, quando e se passou na verificação de segurança.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'consultar_log_seguranca',
+    description: 'Consulta o log de segurança: logins com código por e-mail, falhas, ações críticas no painel e chamadas MCP. Filtros opcionais por e-mail e tipo de evento.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        horas: { type: 'number', description: 'Janela em horas (padrão 24, máximo 720).' },
+        email: { type: 'string', description: 'Filtrar por e-mail (parcial).' },
+        evento: { type: 'string', description: 'Filtrar por evento (ex.: 2FA_FAILED, STEP_UP_ACTION, MCP_TOOL_CALL).' },
+        limit: { type: 'number', description: 'Máximo de linhas (padrão 100, máximo 300).' },
+      },
+    },
+  },
+  {
+    name: 'status_manutencao',
+    description: 'Mostra se o site está em modo manutenção, o link de redirecionamento e a data de retorno.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+];
+
+export const ADMIN_TOOL_NAMES = new Set(ADMIN_TOOLS_DEFINITIONS.map((t) => t.name));
+
+function brtDayStart(offsetDays = 0): Date {
+  const now = new Date();
+  const brt = new Date(now.getTime() - 3 * 3600_000);
+  return new Date(Date.UTC(brt.getUTCFullYear(), brt.getUTCMonth(), brt.getUTCDate() + offsetDays, 3, 0, 0));
+}
+
+function brtMonthStart(): Date {
+  const brt = new Date(Date.now() - 3 * 3600_000);
+  return new Date(Date.UTC(brt.getUTCFullYear(), brt.getUTCMonth(), 1, 3, 0, 0));
+}
+
+function parseCd(raw: any): any {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw); } catch { return {}; }
+  }
+  return raw;
+}
+
+async function summarize(gte: Date, lt: Date) {
+  const rows = await prisma.localReservation.findMany({
+    where: { createdAt: { gte, lt } },
+    select: { status: true, amountInCents: true, customerData: true },
+  });
+  let vendas = 0, faturamento = 0, pixPendentes = 0, canceladas = 0;
+  const porPagamento: Record<string, { qtd: number; valorBRL: number }> = {};
+  for (const r of rows) {
+    if (r.status === 'PENDING_PIX') pixPendentes++;
+    if (r.status.startsWith('CANCELLED')) canceladas++;
+    if (!NOT_SOLD.includes(r.status)) {
+      vendas++;
+      const v = (r.amountInCents || 0) / 100;
+      faturamento += v;
+      const pm = String(parseCd(r.customerData).paymentMethod || 'OUTRO').toUpperCase();
+      porPagamento[pm] = porPagamento[pm] || { qtd: 0, valorBRL: 0 };
+      porPagamento[pm].qtd++;
+      porPagamento[pm].valorBRL = Number((porPagamento[pm].valorBRL + v).toFixed(2));
+    }
+  }
+  return {
+    reservasCriadas: rows.length,
+    vendasConfirmadas: vendas,
+    faturamentoBRL: Number(faturamento.toFixed(2)),
+    ticketMedioBRL: vendas ? Number((faturamento / vendas).toFixed(2)) : 0,
+    pixPendentes,
+    canceladas,
+    porFormaPagamento: porPagamento,
+  };
+}
+
+async function readMarkup() {
+  const keys = [MARGIN_KEY, ZERO_MARGIN_KEY, `${MARGIN_KEY}_PT`, `${ZERO_MARGIN_KEY}_PT`, `${MARGIN_KEY}_IT`, `${ZERO_MARGIN_KEY}_IT`];
+  const blocks = await prisma.contentBlock.findMany({ where: { key: { in: keys } } });
+  const map = new Map(blocks.map((b) => [b.key, b.value_ptBR]));
+  const num = (k: string): number | null => {
+    if (!map.has(k)) return null;
+    const v = parseFloat(map.get(k) || '');
+    return isNaN(v) || v < 0 ? null : v;
+  };
+  const g = num(MARGIN_KEY) ?? 0;
+  const gz = num(ZERO_MARGIN_KEY) ?? g;
+  const country = (c: 'PT' | 'IT') => {
+    const p = num(`${MARGIN_KEY}_${c}`);
+    const z = num(`${ZERO_MARGIN_KEY}_${c}`);
+    return {
+      percentual: p ?? g,
+      percentualFranquiaZero: z ?? gz,
+      personalizado: p !== null || z !== null,
+    };
+  };
+  return {
+    GLOBAL: { percentual: g, percentualFranquiaZero: gz },
+    PT: country('PT'),
+    IT: country('IT'),
+  };
+}
+
+function pct(value: any, field: string): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error(`${field} deve ser um número entre 0 e 100.`);
+  return Number(n.toFixed(2));
+}
+
+export async function executeAdminTool(name: string, args: Record<string, any>, ctx: AdminToolContext): Promise<any> {
+  switch (name) {
+    case 'consultar_markup': {
+      return { markup: await readMarkup(), observacao: 'Valores em %. Países sem personalização seguem o GLOBAL.' };
+    }
+
+    case 'alterar_markup': {
+      const pais = String(args.pais || 'GLOBAL').toUpperCase();
+      if (!['GLOBAL', 'PT', 'IT'].includes(pais)) throw new Error('pais deve ser GLOBAL, PT ou IT.');
+      const suffix = pais === 'GLOBAL' ? '' : `_${pais}`;
+      const antes = await readMarkup();
+
+      if (args.usarGlobal === true) {
+        if (pais === 'GLOBAL') throw new Error('usarGlobal só pode ser usado com PT ou IT.');
+        await prisma.contentBlock.deleteMany({ where: { key: { in: [`${MARGIN_KEY}${suffix}`, `${ZERO_MARGIN_KEY}${suffix}`] } } });
+      } else {
+        const p = pct(args.percentual, 'percentual');
+        const z = pct(args.percentualFranquiaZero, 'percentualFranquiaZero');
+        if (p === undefined && z === undefined) throw new Error('Informe percentual e/ou percentualFranquiaZero.');
+        if (p !== undefined) {
+          await prisma.contentBlock.upsert({
+            where: { key: `${MARGIN_KEY}${suffix}` },
+            update: { value_ptBR: String(p) },
+            create: { key: `${MARGIN_KEY}${suffix}`, value_ptBR: String(p) },
+          });
+        }
+        if (z !== undefined) {
+          await prisma.contentBlock.upsert({
+            where: { key: `${ZERO_MARGIN_KEY}${suffix}` },
+            update: { value_ptBR: String(z) },
+            create: { key: `${ZERO_MARGIN_KEY}${suffix}`, value_ptBR: String(z) },
+          });
+        }
+      }
+      const depois = await readMarkup();
+      return {
+        sucesso: true,
+        escopo: pais,
+        alteradoPor: `${ctx.actorEmail} (token MCP "${ctx.tokenName}")`,
+        antes: antes[pais as 'GLOBAL' | 'PT' | 'IT'],
+        depois: depois[pais as 'GLOBAL' | 'PT' | 'IT'],
+      };
+    }
+
+    case 'resumo_dashboard': {
+      const hoje = brtDayStart(0);
+      const amanha = brtDayStart(1);
+      const ontem = brtDayStart(-1);
+      return {
+        fusoHorario: 'America/Sao_Paulo',
+        hoje: await summarize(hoje, amanha),
+        ontem: await summarize(ontem, hoje),
+        mesAtual: await summarize(brtMonthStart(), amanha),
+      };
+    }
+
+    case 'listar_pix_pendentes': {
+      const horas = Math.min(720, Math.max(1, Number(args.horas) || 48));
+      const rows = await prisma.localReservation.findMany({
+        where: { status: 'PENDING_PIX', createdAt: { gte: new Date(Date.now() - horas * 3600_000) } },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+        select: { resNumber: true, merchantOrderId: true, amountInCents: true, customerData: true, createdAt: true },
+      });
+      const list = rows.map((r) => {
+        const cd = parseCd(r.customerData);
+        return {
+          orderId: r.merchantOrderId,
+          numeroReserva: r.resNumber || '—',
+          cliente: `${cd.nome || ''} ${cd.sobrenome || ''}`.trim() || '—',
+          email: cd.email || '—',
+          telefone: cd.telefone || '—',
+          valorBRL: Number(((r.amountInCents || 0) / 100).toFixed(2)),
+          criadoEm: r.createdAt.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+          linkNovoPix: `/pix-retry/${r.merchantOrderId}`,
+        };
+      });
+      return {
+        janelaHoras: horas,
+        total: list.length,
+        valorTotalBRL: Number(list.reduce((a, r) => a + r.valorBRL, 0).toFixed(2)),
+        pendentes: list,
+      };
+    }
+
+    case 'status_monitor_xrs': {
+      const cfg = await prisma.xrsMonitorConfig.findFirst().catch(() => null);
+      const errosUltimaHora = await prisma.logXRS.count({
+        where: { hasError: true, createdAt: { gte: new Date(Date.now() - 3600_000) } },
+      }).catch(() => 0);
+      const chamadasUltimaHora = await prisma.logXRS.count({
+        where: { createdAt: { gte: new Date(Date.now() - 3600_000) } },
+      }).catch(() => 0);
+      return {
+        monitorAtivo: cfg?.enabled ?? false,
+        ultimoStatus: cfg?.lastStatus || 'UNKNOWN',
+        ultimaVerificacao: cfg?.lastCheckAt || null,
+        ultimoErro: cfg?.lastErrorAt || null,
+        mensagemUltimoErro: cfg?.lastErrorMessage || null,
+        ultimaRecuperacao: cfg?.lastRecoveryAt || null,
+        chamadasXrsUltimaHora: chamadasUltimaHora,
+        errosXrsUltimaHora: errosUltimaHora,
+      };
+    }
+
+    case 'listar_usuarios_admin': {
+      const users = await prisma.user.findMany({
+        where: { role: { in: ['ADMIN', 'VENDEDOR_ADMIN', 'VENDEDOR'] } },
+        orderBy: { createdAt: 'asc' },
+        select: { name: true, email: true, role: true, status: true, createdAt: true, updatedAt: true },
+      });
+      return { total: users.length, usuarios: users };
+    }
+
+    case 'alterar_status_cupom': {
+      const code = String(args.codigo || '').trim().toUpperCase();
+      const status = String(args.status || '').toUpperCase();
+      if (!['ACTIVE', 'PAUSED', 'CLOSED'].includes(status)) throw new Error('status deve ser ACTIVE, PAUSED ou CLOSED.');
+      const coupon = await prisma.coupon.findUnique({ where: { code } });
+      if (!coupon) return { sucesso: false, mensagem: `Cupom "${code}" não encontrado.` };
+      await prisma.coupon.update({ where: { id: coupon.id }, data: { status } });
+      await prisma.couponAuditLog.create({
+        data: {
+          couponId: coupon.id,
+          userId: ctx.actorEmail,
+          action: status === 'ACTIVE' ? 'ACTIVATED' : status === 'PAUSED' ? 'PAUSED' : 'CLOSED',
+          oldData: { status: coupon.status, via: 'MCP', token: ctx.tokenName },
+          newData: { status },
+        },
+      }).catch(() => {});
+      return { sucesso: true, cupom: code, de: coupon.status, para: status };
+    }
+
+    case 'consultar_popups_checkout': {
+      const block = await prisma.contentBlock.findUnique({ where: { key: CHECKOUT_POPUPS_BLOCK_KEY } });
+      let items: CheckoutPopupItem[] = [];
+      try { items = block?.value_ptBR ? JSON.parse(block.value_ptBR) : []; } catch {}
+      return {
+        total: items.length,
+        popups: items.map((i) => ({
+          id: i.id,
+          titulo: i.title,
+          categoria: i.category,
+          quando: i.trigger,
+          ativo: i.active,
+          situacao: getPopupScheduleStatus(i),
+          inicio: i.startAt,
+          fim: i.endAt,
+        })),
+      };
+    }
+
+    case 'ativar_desativar_popup': {
+      const id = String(args.id || '').trim();
+      const block = await prisma.contentBlock.findUnique({ where: { key: CHECKOUT_POPUPS_BLOCK_KEY } });
+      let items: CheckoutPopupItem[] = [];
+      try { items = block?.value_ptBR ? JSON.parse(block.value_ptBR) : []; } catch {}
+      const idx = items.findIndex((i) => i.id === id);
+      if (idx === -1) return { sucesso: false, mensagem: `Popup "${id}" não encontrado.` };
+      items[idx] = { ...items[idx], active: Boolean(args.ativo), updatedAt: new Date().toISOString() };
+      await prisma.contentBlock.update({
+        where: { key: CHECKOUT_POPUPS_BLOCK_KEY },
+        data: { value_ptBR: JSON.stringify(items) },
+      });
+      return { sucesso: true, id, titulo: items[idx].title, ativo: items[idx].active, situacao: getPopupScheduleStatus(items[idx]) };
+    }
+
+    case 'consultar_termos_status': {
+      const blocks = await prisma.contentBlock.findMany({
+        where: { key: { in: TERMS_TYPES.map((t) => `terms_doc_${t}`) } },
+      });
+      return {
+        documentos: TERMS_TYPES.map((t) => {
+          const b = blocks.find((x) => x.key === `terms_doc_${t}`);
+          if (!b) return { tipo: t, configurado: false };
+          let v: any = {};
+          try { v = JSON.parse(b.value_ptBR); } catch {}
+          return {
+            tipo: t,
+            configurado: true,
+            arquivoOuLink: v.fileName,
+            atualizadoEm: v.updatedAt || b.updatedAt,
+            enviadoPor: v.uploadedBy || 'desconhecido',
+            sha256: v.sha256 || null,
+            verificacao: evaluateStoredTerms(v),
+          };
+        }),
+      };
+    }
+
+    case 'consultar_log_seguranca': {
+      const horas = Math.min(720, Math.max(1, Number(args.horas) || 24));
+      const limit = Math.min(300, Math.max(1, Number(args.limit) || 100));
+      const where: any = { createdAt: { gte: new Date(Date.now() - horas * 3600_000) } };
+      if (args.email) where.actorEmail = { contains: String(args.email).toLowerCase() };
+      if (args.evento) where.event = String(args.evento).toUpperCase();
+      const rows = await prisma.securityAuditLog.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit });
+      return {
+        janelaHoras: horas,
+        total: rows.length,
+        eventos: rows.map((r) => ({
+          quando: r.createdAt.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+          email: r.actorEmail,
+          evento: r.event,
+          escopo: r.scope,
+          ip: r.ipAddress,
+          detalhes: r.metadata,
+        })),
+      };
+    }
+
+    case 'status_manutencao': {
+      const cfg = await prisma.maintenanceConfig.findFirst({ orderBy: { updatedAt: 'desc' } }).catch(() => null);
+      return cfg
+        ? { ativo: cfg.isActive, redirecionaPara: cfg.redirectUrl, retornoPrevisto: cfg.returnDate, motivo: cfg.reason, atualizadoEm: cfg.updatedAt }
+        : { ativo: false, mensagem: 'Modo manutenção nunca configurado.' };
+    }
+
+    default:
+      throw new Error(`Ferramenta administrativa desconhecida: "${name}".`);
+  }
+}

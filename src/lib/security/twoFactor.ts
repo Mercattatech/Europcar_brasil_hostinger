@@ -27,6 +27,7 @@ export type StepUpScope =
   | 'COMMERCIAL_WRITE'
   | 'SITE_POPUP_WRITE'
   | 'TERMS_WRITE'
+  | 'MCP_ADMIN'
   | 'PROFILE_CHANGE';
 
 export interface StepUpScopePolicy {
@@ -105,6 +106,13 @@ export const STEP_UP_POLICIES: Record<StepUpScope, StepUpScopePolicy> = {
     label: 'Alteração de margens ETO, comissões, cupons ou parceiros',
     singleUse: false,
     ttlSeconds: 600, // Janela operacional de 10 minutos
+    notifyOwner: true,
+    adminOnly: true,
+  },
+  MCP_ADMIN: {
+    label: 'Acesso à central MCP (tokens de integração com IA)',
+    singleUse: true,
+    ttlSeconds: 300,
     notifyOwner: true,
     adminOnly: true,
   },

@@ -1,17 +1,22 @@
-import { NextResponse } from 'next/server';
+import { mcpGet, mcpOptions, mcpPost } from '@/lib/mcp/server';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-  return NextResponse.json(
-    { status: 'DISABLED', error: 'Endpoint MCP desativado por política de segurança.' },
-    { status: 410 }
-  );
+// MCP com token no cabeçalho: Authorization: Bearer ecmcp_...
+function bearer(req: Request): string | null {
+  const h = req.headers.get('authorization') || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : null;
 }
 
-export async function POST() {
-  return NextResponse.json(
-    { jsonrpc: '2.0', error: { code: -32000, message: 'Endpoint MCP desativado por política de segurança.' }, id: null },
-    { status: 410 }
-  );
+export async function POST(req: Request) {
+  return mcpPost(req, bearer(req));
+}
+
+export async function GET(req: Request) {
+  return mcpGet(req, bearer(req));
+}
+
+export async function OPTIONS() {
+  return mcpOptions();
 }
