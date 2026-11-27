@@ -48,7 +48,7 @@ export function buildPaymentSplitEmailVars(
   const isVat = (l: SplitLine) => l.chrgTy === '00028' || /imposto|vat/i.test(l.label);
 
   const onlineItemsTxt: string[] = [];
-  if (online && !split.isPriceSecret) {
+  if (online) {
     onlineItemsTxt.push(...online.lines.filter((l) => !isVat(l)).map(lineTxt));
     onlineItemsTxt.push(...(online.included || []).map(incTxt));
   }

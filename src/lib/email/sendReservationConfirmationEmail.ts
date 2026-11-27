@@ -11,6 +11,7 @@ import { sendTransactionalEmail } from '@/lib/emailService';
 import { sendBookingConfirmation } from '@/lib/email/sendBookingConfirmation';
 import { buildReservationEmailVars } from '@/lib/email/reservationEmailVars';
 import { fetchXrsSnapshot } from '@/lib/email/xrsReservationSnapshot';
+import { resolveCarModelName } from '@/lib/email/carModelResolver';
 
 export interface SendReservationConfirmationParams {
   /** customerData no mesmo formato salvo na LocalReservation (com .booking, .xrsInsurances...) */
@@ -77,7 +78,7 @@ export async function sendReservationConfirmationEmail(p: SendReservationConfirm
     toEmail: to,
     customerName: `${cd.nome || ''} ${cd.sobrenome || ''}`.trim(),
     resNumber: p.resNumber,
-    carName: car.carCategoryName || car.name || '',
+    carName: built?.vars.CARRO || resolveCarModelName(car, booking),
     pickupStation: booking.pickupStation || '',
     returnStation: booking.returnStation || booking.pickupStation || '',
     pickupStationName: built?.vars.NOME_LOJA_RETIRADA || booking.pickupStationName,

@@ -22,6 +22,9 @@ import {
   includedExcessText,
   type PaymentSplit,
 } from '@/lib/europcar/paymentSplit';
+import type { EmailSummaryConfig } from './emailSummaryConfig';
+import type { ExtraLine, EquipLine } from './reservationEmailVars';
+import type { XrsSnapshot } from './xrsReservationSnapshot';
 
 const esc = (s: string) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -96,8 +99,6 @@ function blockHtml(
 </table>`;
 }
 
-import type { EmailSummaryConfig } from './emailSummaryConfig';
-
 export function renderCashSummaryHtml(m: CashSummaryModel, cfg?: EmailSummaryConfig['cashSummary']): string {
   const showOnline = cfg?.online ? cfg.online.enabled : true;
   const showCounter = cfg?.counter ? cfg.counter.enabled : true;
@@ -162,14 +163,34 @@ export function renderCashSummaryHtml(m: CashSummaryModel, cfg?: EmailSummaryCon
 
 // ─── A partir do paymentSplit (regra por linha: ba = on-line, sem ba = balcão) ──────────────
 
+const normCashKey = (s: string) =>
+  String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+const ZERO_EXCESS_PKG = new Set(['ZERO_EXCESS', 'PREMIUM', 'PREMPRE', 'PREMPLUS', 'PREMUP']);
+const ZERO_EXCESS_COV = new Set([
+  'CDW', 'THW', 'LDW', 'SLDW', 'SCDW', 'SPCDW', 'STHW', 'SPTHW',
+  'TW', 'TWC', 'THEFT', 'WWI', 'PAI', 'SPAI', 'RSA',
+]);
+
 export function buildCashSummaryFromSplit(
   split: PaymentSplit,
-  opts: { onlineTitle?: string; quilometragem?: string; config?: EmailSummaryConfig['cashSummary'] } = {},
+  opts: {
+    onlineTitle?: string;
+    quilometragem?: string;
+    config?: EmailSummaryConfig['cashSummary'];
+    extras?: ExtraLine[];
+    equipment?: EquipLine[];
+    xrs?: XrsSnapshot | null;
+  } = {},
 ): string {
   const cur = split.localCurrency;
   const foreign = !!cur && cur !== 'BRL';
   const sub = (local: number) => (foreign ? `(${formatMoney(local, cur)})` : undefined);
-  const val = (brl: number, local: number) => (foreign ? `${formatBRL(brl)} (${formatMoney(local, cur)})` : formatBRL(brl));
 
   const isVat = (l: { chrgTy?: string; label: string }) => l.chrgTy === '00028' || /imposto|vat/i.test(l.label);
 
@@ -186,14 +207,38 @@ export function buildCashSummaryFromSplit(
     return cfgOn.showOtherItems !== false;
   };
 
+  // Rastreio de códigos e nomes já alocados em cada lado para enriquecer com o XML sem duplicar
+  const onlineCodes = new Set<string>();
+  const onlineLabels = new Set<string>();
+  const counterCodes = new Set<string>();
+  const counterLabels = new Set<string>();
+
+  for (const l of split.counter?.lines || []) {
+    if (l.auxK) counterCodes.add(l.auxK.toUpperCase());
+    if (l.chrgTy) counterCodes.add(l.chrgTy.toUpperCase());
+    if (l.label) counterLabels.add(normCashKey(l.label));
+    if (l.originalDesc) counterLabels.add(normCashKey(l.originalDesc));
+  }
+  for (const i of split.counter?.included || []) {
+    if (i.code) counterCodes.add(i.code.toUpperCase());
+    if (i.label) counterLabels.add(normCashKey(i.label));
+  }
+
   const onlineItems: CashSummaryItem[] = [];
-  if (split.online && !split.isPriceSecret) {
+  if (split.online) {
+    // Mesmo quando isPriceSecret === true, listamos os itens contratados SEM exibir valores unitários
     for (const l of split.online.lines) {
       if (isVat(l)) continue;
+      if (l.auxK) onlineCodes.add(l.auxK.toUpperCase());
+      if (l.chrgTy) onlineCodes.add(l.chrgTy.toUpperCase());
+      if (l.label) onlineLabels.add(normCashKey(l.label));
+      if (l.originalDesc) onlineLabels.add(normCashKey(l.originalDesc));
       if (!isOnlineItemVisible(l.label)) continue;
       onlineItems.push({ label: l.label, value: '' });
     }
     for (const i of split.online.included || []) {
+      if (i.code) onlineCodes.add(i.code.toUpperCase());
+      if (i.label) onlineLabels.add(normCashKey(i.label));
       if (!isOnlineItemVisible(i.label)) continue;
       const exc = includedExcessText(i, cur);
       onlineItems.push({
@@ -202,6 +247,26 @@ export function buildCashSummaryFromSplit(
         isIncluded: true,
       });
     }
+
+    // Enriquece PAGO ON-LINE com proteções contratadas do XML ainda não listadas
+    const xmlProtections = [
+      ...(opts.xrs?.insurances || []),
+      ...(opts.extras || []),
+    ];
+    for (const prot of xmlProtections) {
+      const code = String(prot.code || '').toUpperCase();
+      const label = String(prot.name || prot.code || '').trim();
+      const lKey = normCashKey(label);
+      if (!code && !lKey) continue;
+      if (counterCodes.has(code) || (lKey && counterLabels.has(lKey))) continue;
+      if (split.isZeroExcess && (ZERO_EXCESS_PKG.has(code) || ZERO_EXCESS_COV.has(code))) continue;
+      if (onlineCodes.has(code) || (lKey && onlineLabels.has(lKey))) continue;
+      onlineCodes.add(code);
+      if (lKey) onlineLabels.add(lKey);
+      if (!isOnlineItemVisible(label)) continue;
+      onlineItems.push({ label, value: 'Incluso', isIncluded: true });
+    }
+
     if (opts.quilometragem && (cfgOn?.showOtherItems !== false)) {
       onlineItems.push({
         label: `Quilometragem: ${opts.quilometragem.toLowerCase()}`,
@@ -210,20 +275,6 @@ export function buildCashSummaryFromSplit(
       });
     }
   }
-
-  const online: CashSummaryBlock = split.online
-    ? {
-        title: opts.config?.online?.title || opts.onlineTitle || 'Pagar on-line',
-        main: formatBRL(split.online.subtotalBRL),
-        sub: sub(split.online.subtotalLocal),
-        items: onlineItems,
-      }
-    : {
-        title: opts.config?.online?.title || opts.onlineTitle || 'Pagar on-line',
-        main: formatBRL(0),
-        items: [],
-        note: 'Nenhum valor a pagar on-line: todas as cobranças desta reserva são pagas no balcão.',
-      };
 
   const counterItems: CashSummaryItem[] = [];
   if (split.counter) {
@@ -241,6 +292,61 @@ export function buildCashSummaryFromSplit(
     }
   }
 
+  // Adiciona equipamentos/extras contratados do XML no bloco A PAGAR NO BALCÃO (sem duplicar)
+  const xmlEquipments = [
+    ...(opts.xrs?.equipment || []),
+    ...(opts.equipment || []),
+  ];
+  const appendedCounterCodes = new Set<string>();
+  const appendedCounterLabels = new Set<string>();
+  for (const eq of xmlEquipments) {
+    const code = String(eq.code || '').toUpperCase();
+    const qty = Number(eq.qty) || 1;
+    const rawName = String(eq.name || eq.code || '').trim();
+    const label = `${rawName}${qty > 1 ? ` ×${qty}` : ''}`;
+    const nKey = normCashKey(rawName);
+    if (!code && !nKey) continue;
+    // Se já veio em counterLines/included ou em onlineLines/included, não duplica
+    if (code && (counterCodes.has(code) || onlineCodes.has(code) || appendedCounterCodes.has(code))) continue;
+    if (nKey && (counterLabels.has(nKey) || onlineLabels.has(nKey) || appendedCounterLabels.has(nKey))) continue;
+    if (code) appendedCounterCodes.add(code);
+    if (nKey) appendedCounterLabels.add(nKey);
+    counterItems.push({ label, value: '' });
+  }
+
+  // Se NÃO há bloco on-line (ex.: reserva 100% balcão), listar proteções do XML no balcão
+  if (!split.online) {
+    const xmlProtections = [
+      ...(opts.xrs?.insurances || []),
+      ...(opts.extras || []),
+    ];
+    for (const prot of xmlProtections) {
+      const code = String(prot.code || '').toUpperCase();
+      const label = String(prot.name || prot.code || '').trim();
+      const nKey = normCashKey(label);
+      if (split.isZeroExcess && (ZERO_EXCESS_PKG.has(code) || ZERO_EXCESS_COV.has(code))) continue;
+      if (code && (counterCodes.has(code) || appendedCounterCodes.has(code))) continue;
+      if (nKey && (counterLabels.has(nKey) || appendedCounterLabels.has(nKey))) continue;
+      if (code) appendedCounterCodes.add(code);
+      if (nKey) appendedCounterLabels.add(nKey);
+      counterItems.push({ label, value: 'Incluso', isIncluded: true });
+    }
+  }
+
+  const online: CashSummaryBlock = split.online
+    ? {
+        title: opts.config?.online?.title || opts.onlineTitle || 'Pagar on-line',
+        main: formatBRL(split.online.subtotalBRL),
+        sub: sub(split.online.subtotalLocal),
+        items: onlineItems,
+      }
+    : {
+        title: opts.config?.online?.title || opts.onlineTitle || 'Pagar on-line',
+        main: formatBRL(0),
+        items: [],
+        note: 'Nenhum valor a pagar on-line: todas as cobranças desta reserva são pagas no balcão.',
+      };
+
   const counter: CashSummaryBlock = split.counter
     ? {
         title: opts.config?.counter?.title || 'A pagar no balcão',
@@ -252,8 +358,10 @@ export function buildCashSummaryFromSplit(
     : {
         title: opts.config?.counter?.title || 'A pagar no balcão',
         main: foreign ? formatMoney(0, cur) : formatBRL(0),
-        items: [],
-        note: 'Nenhum valor adicional a pagar no balcão (apenas a caução temporária no cartão de crédito).',
+        items: counterItems,
+        note: counterItems.length > 0
+          ? counterNotice(cur)
+          : 'Nenhum valor adicional a pagar no balcão (apenas a caução temporária no cartão de crédito).',
       };
 
   return renderCashSummaryHtml({

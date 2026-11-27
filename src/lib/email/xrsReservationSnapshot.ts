@@ -29,6 +29,8 @@ const num = (v: any): number => {
 const toArray = (v: any): any[] => (Array.isArray(v) ? v : v ? [v] : []);
 
 export interface XrsSnapshot {
+  /** Modelo/exemplo do carro extraído do XML do XRS (quando informado) */
+  carModel?: string;
   insurances: { code: string; name: string; priceBRL: number }[];
   equipment: { code: string; name: string; qty: number; priceBRL: number; totalBRL: number }[];
   /**
@@ -66,6 +68,18 @@ export interface XrsSnapshot {
 export function extractSnapshotFromXrsReservation(raw: any): XrsSnapshot {
   const snapshot: XrsSnapshot = { insurances: [], equipment: [], excess: {} };
   if (!raw) return snapshot;
+
+  const rawAttrs = raw?.$ || raw || {};
+  const vcAttrs = raw?.vehicleCategory?.$ || raw?.vehicleCategory || {};
+  const xrsSample = String(
+    rawAttrs.carCategorySample ||
+      vcAttrs.carCategorySample ||
+      vcAttrs.sample ||
+      rawAttrs.carCategoryName ||
+      vcAttrs.name ||
+      '',
+  ).trim();
+  if (xrsSample) snapshot.carModel = xrsSample;
 
   // Item só entra se estiver "no total" (ou se o XRS não informar esse atributo).
   const isInTotal = (a: any) => {

@@ -86,7 +86,7 @@ export async function GET(req: Request) {
               toEmail: parsedData.email,
               customerName: `${parsedData.nome||''} ${parsedData.sobrenome||''}`.trim(),
               resNumber: reserva.resNumber||'',
-              carName: car.carCategoryName || car.name || '',
+              carName: car.carCategorySample || booking.selectedCarName || car.carCategoryName || car.name || '',
               pickupStation: booking.pickupStation || '',
               returnStation: booking.returnStation || booking.pickupStation || '',
               pickupStationName: built.vars.NOME_LOJA_RETIRADA,
@@ -117,7 +117,7 @@ export async function GET(req: Request) {
           const { sendTransactionalEmail } = await import('@/lib/emailService');
           await sendTransactionalEmail(parsedData.email, 'RESERVA_REJEITADA', {
             NOME: parsedData.nome||'', SOBRENOME: parsedData.sobrenome||'', EMAIL: parsedData.email||'',
-            NUMERO_RESERVA: reserva.resNumber||'', CARRO: car.carCategoryName||car.name||'',
+            NUMERO_RESERVA: reserva.resNumber||'', CARRO: car.carCategorySample||booking.selectedCarName||car.carCategoryName||car.name||'',
             DATA_RETIRADA: fmtDate(booking.pickupDate||''), LOCAL_RETIRADA: booking.pickupStation||'',
             DATA_DEVOLUCAO: fmtDate(booking.returnDate||''), LOCAL_DEVOLUCAO: booking.returnStation||booking.pickupStation||'',
             MOTIVO: warnings.map((w: any) => w.warningDesc||'').filter(Boolean).join(', ')||'Item não disponível',

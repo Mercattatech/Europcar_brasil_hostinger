@@ -16,6 +16,8 @@
 import prisma from '@/lib/prisma';
 import { buildReservationEmailVars } from '@/lib/email/reservationEmailVars';
 import { buildCashSummaryFromVars } from '@/lib/email/cashSummaryHtml';
+import { isGenericCategoryDescription, resolveCarModelName } from '@/lib/email/carModelResolver';
+import type { EmailSummaryConfig } from '@/lib/email/emailSummaryConfig';
 import { buildStationEmailVars, extractStationCode, isStationCode } from '@/lib/europcar/stationInfo';
 
 export const RESERVATION_TRIGGERS = new Set([
@@ -62,6 +64,25 @@ export async function enrichReservationEmailVars(
           for (const [k, v] of Object.entries(full)) {
             if (!filled(out[k]) && filled(v)) out[k] = v;
           }
+        }
+
+        // Garante que {{CARRO}} / {{MODELO_CARRO}} exibam o modelo comercial do carro (não descrição genérica da categoria)
+        const carCode = String(out.CATEGORIA_CARRO || booking?.car?.carCategoryCode || booking?.car?.acrissCode || booking?.carCategory || '').trim().toUpperCase();
+        if (!filled(out.CARRO) || isGenericCategoryDescription(out.CARRO)) {
+          let overrideFriendlyName: string | null = null;
+          if (carCode) {
+            try {
+              const ov = await prisma.carCategoryOverride.findUnique({ where: { carCode }, select: { friendlyName: true } });
+              overrideFriendlyName = ov?.friendlyName || null;
+            } catch { /* ignora erro de lookup */ }
+          }
+          const resolvedModel = resolveCarModelName(booking?.car, booking, { overrideFriendlyName, fallback: out.CARRO });
+          if (resolvedModel && (!filled(out.CARRO) || !isGenericCategoryDescription(resolvedModel))) {
+            out.CARRO = resolvedModel;
+          }
+        }
+        if (!filled(out.MODELO_CARRO) && filled(out.CARRO)) {
+          out.MODELO_CARRO = out.CARRO;
         }
       }
     }
@@ -150,6 +171,7 @@ export function withReservationVarDefaults(vars: Record<string, string>): Record
     }
   }
 
+  if (!filled(out.MODELO_CARRO) && filled(out.CARRO)) out.MODELO_CARRO = out.CARRO;
   if (!filled(out.PAGO_ONLINE_LABEL)) out.PAGO_ONLINE_LABEL = 'Pago online';
   if (!filled(out.RESUMO_CAIXA)) {
     try { out.RESUMO_CAIXA = buildCashSummaryFromVars(out); } catch { out.RESUMO_CAIXA = ''; }

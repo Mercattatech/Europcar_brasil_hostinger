@@ -121,7 +121,8 @@ export async function POST(request: Request) {
                    EMAIL: cd.email || '',
                    TELEFONE: cd.telefone || '',
                    NUMERO_RESERVA: resNumber,
-                   CARRO: car.carCategoryName || car.carCategorySample || car.name || '',
+                   CARRO: car.carCategorySample || booking.selectedCarName || car.carCategoryName || car.name || '',
+                   MODELO_CARRO: car.carCategorySample || booking.selectedCarName || car.carCategoryName || car.name || '',
                    CATEGORIA_CARRO: car.carCategoryCode || car.acrissCode || '',
                    DATA_RETIRADA: fmtD(booking.pickupDate || ''),
                    HORARIO_RETIRADA: fmtT(booking.pickupTime || ''),
@@ -147,7 +148,7 @@ export async function POST(request: Request) {
                   const { sendCancellationEmail } = await import('@/lib/email/sendCancellationEmail');
                   await sendCancellationEmail({
                     toEmail: cd.email, customerName: `${cd.nome||''} ${cd.sobrenome||''}`.trim(),
-                    resNumber, carName: car.carCategoryName || car.carCategorySample || '',
+                    resNumber, carName: car.carCategorySample || booking.selectedCarName || car.carCategoryName || '',
                     pickupStation: pickupStationCode, returnStation: returnStationCode,
                     pickupStationName, returnStationName,
                     pickupStationAddress, returnStationAddress,
@@ -226,7 +227,8 @@ export async function POST(request: Request) {
                  EMAIL: cd.email || '',
                  TELEFONE: cd.telefone || '',
                  NUMERO_RESERVA: resNumber,
-                 CARRO: car.carCategoryName || car.carCategorySample || car.name || '',
+                 CARRO: car.carCategorySample || booking.selectedCarName || car.carCategoryName || car.name || '',
+                 MODELO_CARRO: car.carCategorySample || booking.selectedCarName || car.carCategoryName || car.name || '',
                  CATEGORIA_CARRO: car.carCategoryCode || car.acrissCode || '',
                  DATA_RETIRADA: fmtD(booking.pickupDate || ''),
                  HORARIO_RETIRADA: fmtT(booking.pickupTime || ''),

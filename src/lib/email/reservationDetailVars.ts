@@ -179,16 +179,53 @@ export function buildReservationDetailVars(p: DetailVarsParams): Record<string, 
   if (includedLines.length > 0) pushInc('Taxas e impostos aplicáveis ao aluguel');
 
   // ── Franquia das proteções contratadas ─────────────────────
-  const zeroExcess = isZeroExcessBooking(booking);
+  const ZERO_EXCESS_PACKAGE_CODES = new Set(['ZERO_EXCESS', 'PREMIUM', 'PREMPRE', 'PREMPLUS', 'PREMUP']);
+  const COVERED_BY_ZERO_EXCESS = new Set([
+    'CDW', 'THW', 'LDW', 'SLDW', 'SCDW', 'SPCDW', 'STHW', 'SPTHW',
+    'TW', 'TWC', 'THEFT', 'WWI', 'PAI', 'SPAI', 'RSA',
+  ]);
+  const normLabel = (s: string) =>
+    String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  const hasZeroExcessExtra = extras.some((ex) => {
+    const code = String(ex.code || '').toUpperCase();
+    if (!ZERO_EXCESS_PACKAGE_CODES.has(code)) return false;
+    const x = xrs?.excess?.[code];
+    const q = quoteIns.find((i) => String(i.code || '').toUpperCase() === code);
+    const local = x ? x.local : num(q?.excessWithPOM);
+    const brl = x ? x.brl : num(q?.bkExcessWithPOM);
+    return local === 0 && brl === 0;
+  });
+  const zeroExcess = isZeroExcessBooking(booking) || hasZeroExcessExtra;
+
   const franquiaLines: string[] = [];
-  if (zeroExcess) franquiaLines.push(`• ${ZERO_EXCESS_LABEL}: <strong>franquia zero</strong>`);
+  const seenFranquiaCodes = new Set<string>();
+  const seenFranquiaLabels = new Set<string>();
+  if (zeroExcess) {
+    franquiaLines.push(`• ${ZERO_EXCESS_LABEL}: <strong>franquia zero</strong>`);
+    seenFranquiaCodes.add('ZERO_EXCESS');
+    seenFranquiaLabels.add(normLabel(ZERO_EXCESS_LABEL));
+  }
   for (const ex of extras) {
-    const q = quoteIns.find((i) => String(i.code || '').toUpperCase() === ex.code.toUpperCase());
-    const x = xrs?.excess?.[ex.code.toUpperCase()];
+    const code = String(ex.code || '').toUpperCase();
+    // Com Franquia Zero ativa, não duplicar "Proteção Premium" nem contradizer com franquias base (CDW/THW/LDW...)
+    if (zeroExcess && (ZERO_EXCESS_PACKAGE_CODES.has(code) || COVERED_BY_ZERO_EXCESS.has(code))) {
+      continue;
+    }
+    if (!code || seenFranquiaCodes.has(code)) continue;
+    const labelKey = normLabel(ex.name || ex.code);
+    if (labelKey && seenFranquiaLabels.has(labelKey)) continue;
+
+    const q = quoteIns.find((i) => String(i.code || '').toUpperCase() === code);
+    const x = xrs?.excess?.[code];
     if (q?.type === 'I' && !x) continue; // incluída na tarifa: franquia depende da cobertura-base
     const local = x ? x.local : num(q?.excessWithPOM);
     const brl = x ? x.brl : num(q?.bkExcessWithPOM);
     if (!q && !x) continue;
+    if (zeroExcess && local === 0 && brl === 0) continue;
+
+    seenFranquiaCodes.add(code);
+    if (labelKey) seenFranquiaLabels.add(labelKey);
     franquiaLines.push(
       local === 0 && brl === 0
         ? `• ${ex.name || ex.code}: <strong>franquia zero</strong>`
@@ -196,8 +233,10 @@ export function buildReservationDetailVars(p: DetailVarsParams): Record<string, 
     );
   }
   const ded = num(car?.deductibleAmount);
-  // Com franquia zero a franquia da cobertura básica não se aplica
-  if (ded > 0 && !zeroExcess) {
+  const hasBaseDeductibleLine =
+    seenFranquiaCodes.has('CDW') || seenFranquiaCodes.has('LDW') || seenFranquiaCodes.has('THW');
+  // Com franquia zero (ou quando CDW/LDW/THW já informaram a franquia), não duplicar linha genérica
+  if (ded > 0 && !zeroExcess && !hasBaseDeductibleLine) {
     const cur = String(car?.deductibleCurrency || '').toUpperCase();
     franquiaLines.push(
       `• Cobertura básica incluída na tarifa: franquia de <strong>${cur && cur !== 'BRL' ? fmtLocal(ded, cur) : fmtBRL(ded)}</strong>`,

@@ -205,7 +205,7 @@ export async function GET(request: Request) {
                   SOBRENOME: parsedData.sobrenome || '',
                   NUMERO_RESERVA: resNumber,
                   VALOR_TOTAL: totalBRLwa,
-                  CARRO: booking.car?.carCategoryName || booking.car?.name || '',
+                  CARRO: booking.car?.carCategorySample || booking.selectedCarName || booking.car?.carCategoryName || booking.car?.name || '',
                   DATA_RETIRADA: booking.pickupDate || '',
                   DATA_DEVOLUCAO: booking.returnDate || '',
                   LOCAL_RETIRADA: booking.pickupStation || '',

@@ -1099,7 +1099,7 @@ export async function POST(request: Request) {
               SOBRENOME: customerData.sobrenome || '',
               NUMERO_RESERVA: finalResNumber || '',
               TELEFONE_CLIENTE: customerData.telefone || '',
-              CARRO: bookingData.car?.carCategoryName || bookingData.car?.name || '',
+              CARRO: bookingData.car?.carCategorySample || bookingData.selectedCarName || bookingData.car?.carCategoryName || bookingData.car?.name || '',
               DATA_RETIRADA: bookingData.pickupDate || '',
               DATA_DEVOLUCAO: bookingData.returnDate || '',
               LOCAL_RETIRADA: bookingData.pickupStation || '',

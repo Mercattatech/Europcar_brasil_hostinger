@@ -21,6 +21,8 @@ import { INSURANCE_NAMES_PT, type XrsSnapshot } from '@/lib/email/xrsReservation
 import { buildReservationDetailVars, calcCounterBRL } from '@/lib/email/reservationDetailVars';
 import { buildPaymentSplitEmailVars, getStoredPaymentSplit } from '@/lib/email/paymentSplitEmailVars';
 import { buildCashSummaryFromSplit, buildCashSummaryFromVars } from '@/lib/email/cashSummaryHtml';
+import { resolveCarModelName } from '@/lib/email/carModelResolver';
+import type { EmailSummaryConfig } from '@/lib/email/emailSummaryConfig';
 import { computePaymentSplit } from '@/lib/europcar/paymentSplit';
 import { isZeroExcessBooking, ZERO_EXCESS_LABEL } from '@/lib/europcar/protectionSummary';
 import { isEtoContract } from '@/lib/commissions/pricingSnapshot';
@@ -150,9 +152,15 @@ export function buildExtrasListVars(
   const { extras, equipment } = resolveReservationExtras(customerData, overrides);
 
   // Franquia zero é um contrato (não um item de proteção): entra como primeira linha
+  const hasZeroExcess = isZeroExcessBooking(customerData?.booking);
   const protLines = extras
+    .filter((ex) => {
+      if (!hasZeroExcess) return true;
+      const c = String(ex.code || '').toUpperCase();
+      return c !== 'ZERO_EXCESS' && c !== 'PREMIUM' && c !== 'PREMPLUS' && c !== 'PREMPRE' && c !== 'PREMUP';
+    })
     .map((ex) => `• 🛡️ ${ex.name || ex.code}${ex.qty > 1 ? ` ×${ex.qty}` : ''}${ex.priceBRL > 0 ? ` — R$ ${fmtBRL(ex.priceBRL)}` : ''}`);
-  if (isZeroExcessBooking(customerData?.booking)) {
+  if (hasZeroExcess) {
     protLines.unshift(`• 🛡️ ${ZERO_EXCESS_LABEL} (incluída no valor da reserva)`);
   }
 
@@ -232,6 +240,7 @@ export function buildReservationEmailVars(params: {
   extraVars?: Record<string, string>;
   xrs?: XrsSnapshot | null;
   preferPaidAmount?: boolean;
+  emailSummaryConfig?: EmailSummaryConfig | null;
 }) {
   const cd = params.customerData || {};
   const booking = cd.booking || {};
@@ -368,6 +377,10 @@ export function buildReservationEmailVars(params: {
       cashSummaryFromSplit = buildCashSummaryFromSplit(split, {
         onlineTitle: paymentMethod === 'PIX' ? 'Pago on-line (PIX)' : 'Pago on-line',
         quilometragem: detail.QUILOMETRAGEM,
+        config: params.emailSummaryConfig?.cashSummary,
+        extras: lists.extras,
+        equipment: lists.equipment,
+        xrs: params.xrs,
       });
       totalBRL = split.totalBRL;
     }
@@ -394,6 +407,8 @@ export function buildReservationEmailVars(params: {
       return addr ? `${head} — ${addr}` : head;
     };
 
+    const resolvedModel = resolveCarModelName(car, booking, { xrsCarSample: params.xrs?.carModel });
+
     const vars: Record<string, string> = {
     NOME: cd.nome || cd.firstName || '',
     SOBRENOME: cd.sobrenome || cd.lastName || '',
@@ -408,7 +423,8 @@ export function buildReservationEmailVars(params: {
     // '1' só quando a moeda NÃO é BRL — usado em {{#MOEDA_ESTRANGEIRA}}...{{/MOEDA_ESTRANGEIRA}}
     MOEDA_ESTRANGEIRA: cv.MOEDA_ESTRANGEIRA,
     FORMA_PAGAMENTO: PAYMENT_LABEL[paymentMethod] || paymentMethod || '',
-    CARRO: car.carCategoryName || car.carCategorySample || car.name || '',
+    CARRO: resolvedModel,
+    MODELO_CARRO: resolvedModel,
     CATEGORIA_CARRO: car.acrissCode || car.carCategoryCode || booking.carCategory || '',
     DATA_RETIRADA: fmtDate(booking.pickupDate),
     HORARIO_RETIRADA: fmtTime(booking.pickupDate) || fmtTime(booking.pickupTime),
@@ -435,7 +451,7 @@ export function buildReservationEmailVars(params: {
   // os valores finais (inclusive os que a rota sobrescreveu em extraVars).
   if (!vars.RESUMO_CAIXA) {
     try {
-      vars.RESUMO_CAIXA = cashSummaryFromSplit || buildCashSummaryFromVars(vars);
+      vars.RESUMO_CAIXA = cashSummaryFromSplit || buildCashSummaryFromVars(vars, params.emailSummaryConfig?.cashSummary);
     } catch (err: any) {
       console.warn('[reservationEmailVars] Falha ao montar o resumo de caixa:', err?.message);
       vars.RESUMO_CAIXA = '';
