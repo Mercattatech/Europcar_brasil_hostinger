@@ -14,7 +14,9 @@ import {
   formatBRLWithLocal,
   includedExcessText,
   counterNotice,
+  translateChargeDesc,
 } from '../src/lib/europcar/paymentSplit.ts';
+import { resolveCarModelName } from '../src/lib/email/carModelResolver.ts';
 import {
   DEFAULT_EMAIL_SUMMARY_CONFIG,
   normalizeEmailSummaryConfig,
@@ -910,3 +912,47 @@ test('perfis: VENDEDOR só comissão, VENDEDOR_ADMIN tudo + comissão, ADMIN sem
   assert.equal(normalizeUserRole('hacker'), 'USER');
   assert.equal(normalizeUserRole('vendedor_admin'), 'VENDEDOR_ADMIN');
 });
+
+test('Ajustes visuais das 4 fotos (1209545383): remoção de blocos duplicados, tradução Snow Chains e bloco informativo com links', async () => {
+  const fs = await import('node:fs');
+  const tpl = fs.readFileSync(new URL('../docs/email-templates/RESERVA_SUCESSO.html', import.meta.url), 'utf8');
+
+  // 1. Com a configuração padrão (DEFAULT_EMAIL_SUMMARY_CONFIG):
+  // - Remove VEÍCULO e VALOR TOTAL de dentro do card do topo (Foto 1)
+  // - Remove Forma de pagamento e Valor total de Dados da reserva (Foto 2)
+  // - Remove completamente o bloco duplicado Informações do aluguel / LEVANTAMENTO (Foto 2)
+  // - Substitui Descrição / Exemplo por Modelo / Exemplo com {{MODELO_CARRO}}, Especificações e Quilometragem (Foto 2 "MOD")
+  const filtered = filterEmailHtmlByConfig(tpl, {
+    ...DEFAULT_EMAIL_SUMMARY_CONFIG,
+    customInfoBlock: {
+      enabled: true,
+      position: 'below_cash_summary',
+      style: 'green',
+      title: 'Informações Importantes para sua Viagem',
+      body: 'Lembre-se de apresentar sua CNH física e PID.',
+      links: [{ label: 'Ver Termos', url: 'https://europcar.com.br/termos/locacao', asButton: true }],
+    },
+  });
+
+  assert.ok(!filtered.includes('LEVANTAMENTO'), 'Bloco duplicado LEVANTAMENTO deve ser removido');
+  assert.ok(!filtered.includes('Forma de pagamento'), 'Linha Forma de pagamento deve ser removida de Dados da reserva');
+  assert.ok(filtered.includes('Modelo / Exemplo'), 'Deve exibir Modelo / Exemplo na seção Veículo');
+  assert.ok(filtered.includes('{{MODELO_CARRO}}'), 'Deve usar {{MODELO_CARRO}} na seção Veículo');
+  assert.ok(filtered.includes('{{ESPECIFICACOES_CARRO}}'), 'Deve incluir Especificações do XML na seção Veículo');
+  assert.ok(filtered.includes('{{XML_QUILOMETRAGEM}}'), 'Deve incluir Quilometragem do XML na seção Veículo');
+  assert.ok(filtered.includes('Informações Importantes para sua Viagem'), 'Bloco informativo personalizado deve ser injetado');
+  assert.ok(filtered.includes('https://europcar.com.br/termos/locacao'), 'Link personalizado deve estar presente');
+
+  // 2. Tradução de SNOW CHAINS ITALY no paymentSplit (Foto 3)
+  const tr = translateChargeDesc('SNOW CHAINS ITALY');
+  assert.equal(tr.mapped, true);
+  assert.equal(tr.label, 'Equipamento de inverno / Correntes para neve (Snow Chains Italy)');
+
+  // 3. Resolução de Modelo Comercial quando o carro veio com descrição técnica "STANDARD, 4 DOORS, AUTOMATIC, A/C" (Foto 2 — "MOD")
+  const resolved = resolveCarModelName(
+    { carCategoryName: 'STANDARD, 4 DOORS, AUTOMATIC, A/C', acrissCode: 'SGAR' },
+    { carCategory: 'SGAR' },
+  );
+  assert.equal(resolved, 'Alfa Romeo Giulia / Volkswagen Passat Automático ou similar');
+});
+

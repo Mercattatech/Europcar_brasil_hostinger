@@ -2,28 +2,22 @@
  * reservationEmailVars
  *
  * Fonte ÚNICA das variáveis dos e-mails de reserva (RESERVA_SUCESSO,
- * RESERVA_SOB_SOLICITACAO, RESERVA_CONFIRMADA...).
- *
- * Antes, cada rota (cartão, PIX, cron sync-pix, sync-on-request, sync-greenway,
- * reenvio) montava as listas de proteções/acessórios do seu jeito — e vários
- * fluxos pré-pagos enviavam LISTA_PROTECOES/LISTA_EXTRAS vazias ou nem enviavam
- * (o template então exibia o texto cru "{{LISTA_PROTECOES}}").
- *
- * Aqui os dados são lidos de todas as origens onde o checkout os grava:
- *   - customerData.xrsInsurances / customerData.xrsEquipment   (topo)
- *   - customerData.booking.xrsInsurances / .xrsEquipment       (dentro do booking)
- *   - customerData.booking.extras                              (mapa código → qtd)
- *   - customerData.booking.quoteInsurances                     (nomes/preços do getQuote)
+ * RESERVA_SOB_SOLICITACAO, RESERVA_CONFIRMADA, RESERVA_ALTERADA, CANCELAMENTO)
+ * e do Espelho de Reserva na área do cliente (/reservas).
  */
 import { buildEmailCurrencyVars } from '@/lib/receiptLocales';
 import { calculateRentalDays } from '@/lib/europcar/rentalDuration';
-import { INSURANCE_NAMES_PT, type XrsSnapshot } from '@/lib/email/xrsReservationSnapshot';
+import { INSURANCE_NAMES_PT, translateXmlItemName, type XrsSnapshot } from '@/lib/email/xrsReservationSnapshot';
 import { buildReservationDetailVars, calcCounterBRL } from '@/lib/email/reservationDetailVars';
 import { buildPaymentSplitEmailVars, getStoredPaymentSplit } from '@/lib/email/paymentSplitEmailVars';
 import { buildCashSummaryFromSplit, buildCashSummaryFromVars } from '@/lib/email/cashSummaryHtml';
-import { resolveCarModelName } from '@/lib/email/carModelResolver';
-import type { EmailSummaryConfig } from '@/lib/email/emailSummaryConfig';
-import { computePaymentSplit } from '@/lib/europcar/paymentSplit';
+import { buildCarSpecificationsText, resolveCarModelName } from '@/lib/email/carModelResolver';
+import {
+  renderCustomInfoBlockHtml,
+  renderCustomLinksHtml,
+  type EmailSummaryConfig,
+} from '@/lib/email/emailSummaryConfig';
+import { computePaymentSplit, formatMoney } from '@/lib/europcar/paymentSplit';
 import { isZeroExcessBooking, ZERO_EXCESS_LABEL } from '@/lib/europcar/protectionSummary';
 import { isEtoContract } from '@/lib/commissions/pricingSnapshot';
 
@@ -58,7 +52,7 @@ const fmtBRL = (v: number) => v.toFixed(2).replace('.', ',');
 
 /**
  * Consolida proteções (franquias/coberturas) e acessórios contratados, sem duplicar,
- * olhando todas as origens possíveis dentro do customerData da reserva.
+ * olhando todas as origens possíveis dentro do customerData da reserva + XML XRS.
  */
 export function resolveReservationExtras(
   customerData: any,
@@ -81,7 +75,12 @@ export function resolveReservationExtras(
       if (qty && qty > existing.qty) existing.qty = qty;
       return;
     }
-    insMap.set(code, { code, name: obj.name || code, qty: qty && qty > 0 ? qty : 1, priceBRL: num(obj.priceBRL) });
+    insMap.set(code, {
+      code,
+      name: translateXmlItemName(code, obj.name || code),
+      qty: qty && qty > 0 ? qty : 1,
+      priceBRL: num(obj.priceBRL),
+    });
   };
 
   const addEq = (eq: any, qty?: number) => {
@@ -91,7 +90,7 @@ export function resolveReservationExtras(
     if (q <= 0) return;
     const existing = eqMap.get(code);
     if (existing) {
-      if ((!existing.name || existing.name === code) && eq.name) existing.name = eq.name;
+      if ((!existing.name || existing.name === code) && eq.name) existing.name = translateXmlItemName(code, eq.name);
       if (!existing.priceBRL && num(eq.priceBRL) > 0) existing.priceBRL = num(eq.priceBRL);
       if (!existing.totalBRL && num(eq.totalBRL) > 0) existing.totalBRL = num(eq.totalBRL);
       if (q > existing.qty) existing.qty = q;
@@ -99,7 +98,7 @@ export function resolveReservationExtras(
     }
     eqMap.set(code, {
       code,
-      name: eq.name || code,
+      name: translateXmlItemName(code, eq.name || code),
       icon: eq.icon,
       qty: q,
       priceBRL: num(eq.priceBRL),
@@ -201,10 +200,6 @@ const PAYMENT_LABEL: Record<string, string> = {
 
 /**
  * Valor na moeda de destino (ex.: € 421,50) + valor pago em Real.
- *
- * Moeda local: car.currency → moeda da cotação no XRS → moeda da estação de retirada.
- * (NÃO usar bookingCurrency: é a moeda de PAGAMENTO — BRL — e fazia o e-mail sair só em R$.)
- * Câmbio: car.exchangeRate → câmbio da cotação lida no XRS.
  */
 export function buildDestinationCurrencyVars(
   totalBRL: number,
@@ -214,7 +209,6 @@ export function buildDestinationCurrencyVars(
 ) {
   const isForeign = (c?: string | null) => !!c && c.length === 3 && c.toUpperCase() !== 'BRL';
   const hint = [car?.currency, xrs?.quote?.currency].find(isForeign) || null;
-  // Câmbio exato da XRS (total em R$ ÷ total em moeda local) — evita diferença de centavos
   const xrsRatio = num(xrs?.quote?.totalLocal) > 0 && num(xrs?.quote?.totalBooking) > 0
     ? num(xrs?.quote?.totalBooking) / num(xrs?.quote?.totalLocal)
     : 0;
@@ -225,12 +219,7 @@ export function buildDestinationCurrencyVars(
 
 /**
  * Monta o dicionário COMPLETO de variáveis dos templates de reserva a partir do
- * customerData salvo na LocalReservation (ou do objeto equivalente em memória).
- *
- * `xrs` (opcional): snapshot do XML da reserva no XRS (fetchXrsSnapshot). Quando informado,
- * proteções/acessórios do XRS são somados aos dados locais e a cotação do XRS completa
- * moeda/câmbio se o car salvo localmente não os tiver.
- * `preferPaidAmount`: usa amountInCents (valor realmente pago) como total em R$.
+ * customerData salvo na LocalReservation (ou do objeto equivalente em memória) + XML XRS.
  */
 export function buildReservationEmailVars(params: {
   customerData: any;
@@ -241,6 +230,7 @@ export function buildReservationEmailVars(params: {
   xrs?: XrsSnapshot | null;
   preferPaidAmount?: boolean;
   emailSummaryConfig?: EmailSummaryConfig | null;
+  overrideFriendlyCarName?: string | null;
 }) {
   const cd = params.customerData || {};
   const booking = cd.booking || {};
@@ -249,7 +239,6 @@ export function buildReservationEmailVars(params: {
 
   const lists = buildExtrasListVars(cd, params.xrs ? { xrsInsurances: params.xrs.insurances, xrsEquipment: params.xrs.equipment } : undefined);
 
-  // Total completo = veículo + proteções + acessórios (fallback: valor cobrado)
   let days = 1;
   try {
     days = calculateRentalDays({
@@ -259,7 +248,7 @@ export function buildReservationEmailVars(params: {
       returnTime: booking.returnTime || '1000',
       station: booking.pickupStation,
       country: booking.stationCountry || booking.driverCountry || cd.pais,
-      apiDuration: booking.duration || car.duration,
+      apiDuration: booking.duration || car.duration || params.xrs?.raw?.$?.duration,
     });
   } catch { /* mantém 1 */ }
 
@@ -269,10 +258,6 @@ export function buildReservationEmailVars(params: {
   const paidBRL = (params.amountInCents || 0) / 100;
   const rateForCounter = num(car?.exchangeRate) || num(params.xrs?.quote?.exchangeRate);
 
-  // ⚠️ MARKUP: o car salvo na reserva é REGRAVADO com a cotação do XRS (api/reservas, sync-greenway),
-  // que é a tarifa NET — o markup (eto_margin_percent) é aplicado só na tela de veículos e fica apenas
-  // no valor efetivamente cobrado (amountInCents). Em reservas pré-pagas o valor cobrado é a fonte da
-  // verdade: total completo = cobrado online + o que é pago no balcão (ex.: sobretaxa de aeroporto).
   const isBalcao = paymentMethod === 'BALCAO';
   const extrasTotalBRL = insBRL + equipBRL;
 
@@ -280,18 +265,15 @@ export function buildReservationEmailVars(params: {
   const prepaidWithPaid = !isBalcao && paidBRL > 0;
   const fullPrepaidBRL = prepaidWithPaid ? paidBRL + counterBRL : 0;
 
-  // Em reservas BALCAO, vehicleBRLNet é frequentemente a cotação consolidada do XRS (veículo + proteções + extras).
-  // Se vehicleBRLNet > extrasTotalBRL, o veículo puro é (vehicleBRLNet - extrasTotalBRL).
-  const isEto = isEtoContract(booking.contractID || car.contractID);
+  const xrsContractId = String(params.xrs?.raw?.$?.contractID || params.xrs?.raw?.contractID || '').trim();
+  const isEto = isEtoContract(booking.contractID || car.contractID || xrsContractId);
   const etoMargin = Number(booking.etoMarginPercent || cd.etoMarginPercent || cd.pricingSnapshot?.markupPercent || 0);
+  const isZeroExcess = isZeroExcessBooking(booking) || xrsContractId === '56935495';
 
   let vehicleBRL = vehicleBRLNet;
   let totalBRL = 0;
 
   if (prepaidWithPaid) {
-    // Em reservas pré-pagas (cartão/PIX já pago):
-    // paidBRL cobriu o veículo (+ eventuais proteções online). O valor do veículo não deve
-    // subtrair equipamentos, pois equipamentos são pagos na retirada no balcão da estação.
     vehicleBRL = Math.max(0, paidBRL - insBRL);
     if (vehicleBRL === 0 && vehicleBRLNet > 0) vehicleBRL = vehicleBRLNet;
     totalBRL = params.preferPaidAmount ? paidBRL : fullPrepaidBRL;
@@ -303,8 +285,6 @@ export function buildReservationEmailVars(params: {
       totalBRL = (vehicleBRL + extrasTotalBRL) || paidBRL;
     }
   } else {
-    // Fallback sem paidBRL (ex.: On-Request antes de capturar, cotações, etc.)
-    // Se for contrato ETO (isPriceSecret="Y"), o veículo do XRS é NET B2B confidencial: aplica a margem comercial!
     if (isEto && etoMargin > 0 && vehicleBRLNet > 0) {
       vehicleBRL = Math.round(vehicleBRLNet * (1 + etoMargin / 100) * 100) / 100;
     }
@@ -313,8 +293,6 @@ export function buildReservationEmailVars(params: {
 
   let cv = buildDestinationCurrencyVars(totalBRL, booking, car, params.xrs);
 
-  // Detalhamento pedido pelos clientes (diárias, km, incluídos, franquia, câmbio, online × balcão).
-  // Nunca pode impedir o envio do e-mail: em caso de erro, as variáveis ficam vazias.
   let detail: Record<string, string> = {};
   try {
     detail = buildReservationDetailVars({
@@ -331,32 +309,35 @@ export function buildReservationEmailVars(params: {
       paidBRL,
       paymentMethod,
       xrs: params.xrs,
+      emailSummaryConfig: params.emailSummaryConfig,
       fmtPair: (brl: number) => buildDestinationCurrencyVars(brl, booking, car, params.xrs).VALOR_TOTAL,
     });
   } catch (err: any) {
     console.warn('[reservationEmailVars] Falha ao montar detalhamento:', err?.message);
   }
 
-  // Regra de pagamento on-line (ba) × balcão — quando a reserva tem o split, ele manda
-  // nos blocos on-line/balcão/Incluso e no total.
+  // Regra de pagamento on-line (ba) × balcão
   let splitVars: Record<string, string> = {};
   let cashSummaryFromSplit = '';
+  let valorPagoOnlineLocal = '';
+  let valorBalcaoLocal = '';
   try {
     let split = getStoredPaymentSplit(cd);
-    if (!split && params.xrs?.raw) {
+    // Se temos o nó raw do XRS e o split salvo antigo estava sem itens inclusos on-line, recalcula do XML fresco
+    if (params.xrs?.raw && (!split || ((split.online?.lines?.length ?? 0) === 0 && (split.online?.included?.length ?? 0) === 0))) {
       try {
-        split = computePaymentSplit(params.xrs.raw, {
+        const freshSplit = computePaymentSplit(params.xrs.raw, {
           resNumber: params.resNumber,
-          isZeroExcess: isZeroExcessBooking(booking),
+          isZeroExcess,
           onlineMarkupPercent: isEto ? etoMargin : 0,
         });
+        if (freshSplit) split = freshSplit;
       } catch (splitDeriveErr: any) {
         console.warn('[reservationEmailVars] Falha ao derivar split do nó raw XRS:', splitDeriveErr?.message);
       }
     }
     if (split) {
-      // ⚠️ Garante que o split on-line não exiba a tarifa NET confidencial da locadora (ex: 25k)
-      // para o cliente quando o valor cobrado / com margem é maior (ex: 31k)
+      if (isZeroExcess) split.isZeroExcess = true;
       const exRate = rateForCounter > 0 ? rateForCounter : 1;
       if (paidBRL > 0 && split.online) {
         if (Math.abs(split.online.subtotalBRL - paidBRL) > 0.05) {
@@ -373,10 +354,19 @@ export function buildReservationEmailVars(params: {
         split.totalLocal = Math.round(((split.online.subtotalLocal ?? 0) + (split.counter?.subtotalLocal ?? 0)) * 100) / 100;
       }
 
+      if (split.online && split.localCurrency) {
+        valorPagoOnlineLocal = formatMoney(split.online.subtotalLocal, split.localCurrency);
+      }
+      if (split.counter && split.localCurrency) {
+        valorBalcaoLocal = formatMoney(split.counter.subtotalLocal, split.localCurrency);
+      }
+
       splitVars = buildPaymentSplitEmailVars(split, { quilometragem: detail.QUILOMETRAGEM });
       cashSummaryFromSplit = buildCashSummaryFromSplit(split, {
         onlineTitle: paymentMethod === 'PIX' ? 'Pago on-line (PIX)' : 'Pago on-line',
         quilometragem: detail.QUILOMETRAGEM,
+        textoDiarias: detail.TEXTO_DIARIAS,
+        isZeroExcess,
         config: params.emailSummaryConfig?.cashSummary,
         extras: lists.extras,
         equipment: lists.equipment,
@@ -391,41 +381,73 @@ export function buildReservationEmailVars(params: {
   // Atualiza cv com o totalBRL definitivo (com markup comercial)
   cv = buildDestinationCurrencyVars(totalBRL, booking, car, params.xrs);
 
-    const pickupStationCode = booking.pickupStation || '';
-    const pickupStationName = booking.pickupStationName || pickupStationCode;
-    const pickupStationAddress = booking.pickupStationAddress || booking.pickupAddress || booking.stationAddress || '';
-    const pickupStationPhone = booking.pickupStationPhone || '';
+  const pickupStationCode = booking.pickupStation || params.xrs?.raw?.checkout?.$?.stationID || '';
+  const pickupStationName = booking.pickupStationName || pickupStationCode;
+  const pickupStationAddress = booking.pickupStationAddress || booking.pickupAddress || booking.stationAddress || '';
+  const pickupStationPhone = booking.pickupStationPhone || '';
 
-    const returnStationCode = booking.returnStation || booking.pickupStation || '';
-    const returnStationName = booking.returnStationName || (returnStationCode === pickupStationCode ? pickupStationName : returnStationCode);
-    const returnStationAddress = booking.returnStationAddress || booking.returnAddress || (returnStationCode === pickupStationCode ? pickupStationAddress : '');
-    const returnStationPhone = booking.returnStationPhone || (returnStationCode === pickupStationCode ? pickupStationPhone : '');
+  const returnStationCode = booking.returnStation || booking.pickupStation || params.xrs?.raw?.checkin?.$?.stationID || '';
+  const returnStationName = booking.returnStationName || (returnStationCode === pickupStationCode ? pickupStationName : returnStationCode);
+  const returnStationAddress = booking.returnStationAddress || booking.returnAddress || (returnStationCode === pickupStationCode ? pickupStationAddress : '');
+  const returnStationPhone = booking.returnStationPhone || (returnStationCode === pickupStationCode ? pickupStationPhone : '');
 
-    const formatLine = (name: string, code: string, addr: string) => {
-      if (!code) return '';
-      const head = name && name !== code ? `${name} (${code})` : code;
-      return addr ? `${head} — ${addr}` : head;
-    };
+  const formatLine = (name: string, code: string, addr: string) => {
+    if (!code) return '';
+    const head = name && name !== code ? `${name} (${code})` : code;
+    return addr ? `${head} — ${addr}` : head;
+  };
 
-    const resolvedModel = resolveCarModelName(car, booking, { xrsCarSample: params.xrs?.carModel });
+  const acrissCode = String(
+    car.acrissCode ||
+      car.carCategoryCode ||
+      booking.carCategory ||
+      params.xrs?.raw?.$?.carCategory ||
+      '',
+  )
+    .trim()
+    .toUpperCase();
 
-    const vars: Record<string, string> = {
-    NOME: cd.nome || cd.firstName || '',
-    SOBRENOME: cd.sobrenome || cd.lastName || '',
+  const resolvedModel = resolveCarModelName(car, booking, {
+    xrsCarSample: params.xrs?.carModel,
+    overrideFriendlyName: params.overrideFriendlyCarName,
+    acrissCode,
+  });
+
+  const carSpecsText = buildCarSpecificationsText(car, params.xrs?.raw);
+  const firstName = String(cd.nome || cd.firstName || '').trim();
+  const lastName = String(cd.sobrenome || cd.lastName || '').trim();
+  const fullName = `${firstName} ${lastName}`.trim();
+
+  const blocoInformativoHtml = params.emailSummaryConfig
+    ? renderCustomInfoBlockHtml(params.emailSummaryConfig, true)
+    : '';
+  const linksUteisHtml = params.emailSummaryConfig
+    ? renderCustomLinksHtml(params.emailSummaryConfig)
+    : '';
+
+  const vars: Record<string, string> = {
+    NOME: firstName,
+    PRIMEIRO_NOME: firstName,
+    SOBRENOME: lastName,
+    NOME_CLIENTE: fullName || firstName,
     EMAIL: cd.email || '',
+    EMAIL_CLIENTE: cd.email || '',
     TELEFONE: cd.telefone || '',
     CPF: cd.cpf || '',
     NUMERO_RESERVA: params.resNumber || '',
+    CODIGO_RESERVA: params.resNumber || '',
+    STATUS_RESERVA: 'Confirmada',
     VALOR_TOTAL: cv.VALOR_TOTAL,
     VALOR_LOCAL: cv.VALOR_LOCAL,
     VALOR_BRL: cv.VALOR_BRL,
     MOEDA: cv.MOEDA,
-    // '1' só quando a moeda NÃO é BRL — usado em {{#MOEDA_ESTRANGEIRA}}...{{/MOEDA_ESTRANGEIRA}}
+    MOEDA_LOCAL: cv.MOEDA,
     MOEDA_ESTRANGEIRA: cv.MOEDA_ESTRANGEIRA,
     FORMA_PAGAMENTO: PAYMENT_LABEL[paymentMethod] || paymentMethod || '',
     CARRO: resolvedModel,
     MODELO_CARRO: resolvedModel,
-    CATEGORIA_CARRO: car.acrissCode || car.carCategoryCode || booking.carCategory || '',
+    CATEGORIA_CARRO: acrissCode,
+    ESPECIFICACOES_CARRO: carSpecsText,
     DATA_RETIRADA: fmtDate(booking.pickupDate),
     HORARIO_RETIRADA: fmtTime(booking.pickupDate) || fmtTime(booking.pickupTime),
     CODIGO_LOJA_RETIRADA: pickupStationCode,
@@ -442,13 +464,15 @@ export function buildReservationEmailVars(params: {
     LOCAL_DEVOLUCAO: formatLine(returnStationName, returnStationCode, returnStationAddress),
     LISTA_PROTECOES: lists.LISTA_PROTECOES,
     LISTA_EXTRAS: lists.LISTA_EXTRAS,
+    VALOR_PAGO_ONLINE_LOCAL: valorPagoOnlineLocal || cv.VALOR_LOCAL,
+    VALOR_BALCAO_LOCAL: valorBalcaoLocal || `${cv.MOEDA} 0,00`,
+    BLOCO_INFORMATIVO: blocoInformativoHtml,
+    LINKS_UTEIS: linksUteisHtml,
     ...detail,
     ...splitVars,
     ...(params.extraVars || {}),
   };
 
-  // Resumo de caixa ({{RESUMO_CAIXA}}) — espelho do checkout. Montado por último para refletir
-  // os valores finais (inclusive os que a rota sobrescreveu em extraVars).
   if (!vars.RESUMO_CAIXA) {
     try {
       vars.RESUMO_CAIXA = cashSummaryFromSplit || buildCashSummaryFromVars(vars, params.emailSummaryConfig?.cashSummary);

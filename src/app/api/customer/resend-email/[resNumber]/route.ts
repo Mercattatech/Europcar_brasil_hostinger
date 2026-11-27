@@ -5,6 +5,7 @@ import { authOptions } from '@/lib/authOptions';
 import { calculateRentalDays } from '@/lib/europcar/rentalDuration';
 import { buildExtrasListVars, buildDestinationCurrencyVars } from '@/lib/email/reservationEmailVars';
 import { fetchXrsSnapshot } from '@/lib/email/xrsReservationSnapshot';
+import { resolveCarModelName } from '@/lib/email/carModelResolver';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -156,8 +157,8 @@ export async function POST(
     MOEDA:             _currVars.MOEDA,
     MOEDA_ESTRANGEIRA: _currVars.MOEDA_ESTRANGEIRA,
     FORMA_PAGAMENTO:   fmtPagamento[paymentMethod] || paymentMethod,
-    CARRO:             car?.carCategorySample || booking?.selectedCarName || car?.carCategoryName || car?.name || '',
-    MODELO_CARRO:      car?.carCategorySample || booking?.selectedCarName || car?.carCategoryName || car?.name || '',
+    CARRO:             resolveCarModelName(car, booking, { xrsCarSample: xrsSnap?.carModel }),
+    MODELO_CARRO:      resolveCarModelName(car, booking, { xrsCarSample: xrsSnap?.carModel }),
     CATEGORIA_CARRO:   car?.carCategoryCode || car?.acrissCode || '',
     DATA_RETIRADA:     fmtDate(booking?.pickupDate),
     HORARIO_RETIRADA:  fmtTime(booking?.pickupTime || ''),
