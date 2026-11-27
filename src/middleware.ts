@@ -17,6 +17,7 @@ export async function middleware(request: NextRequest) {
    // Ignorar rotas que não devem ser redirecionadas
    if (
       pathname.startsWith('/painel') ||
+      pathname.startsWith('/comunicado') ||
       pathname.startsWith('/api') ||
       pathname.startsWith('/_next') ||
       pathname.startsWith('/favicon') ||

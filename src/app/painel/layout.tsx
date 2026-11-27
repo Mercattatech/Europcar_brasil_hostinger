@@ -31,6 +31,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel/fidelidade", label: "Programas Fidelidade", icon: "✈️" },
    ] },
    { id: "comunicacao", label: "Comunicação", icon: "💬", items: [
+      { href: "/comunicado", label: "Central de Comunicados (CIO)", icon: "📢" },
       { href: "/painel/whatsapp", label: "WhatsApp Automático", icon: "📲" },
       { href: "/painel/config-email", label: "E-mails Automáticos", icon: "✉️" },
       { href: "/painel/resumo-email", label: "Resumo dos E-mails", icon: "📧" },
