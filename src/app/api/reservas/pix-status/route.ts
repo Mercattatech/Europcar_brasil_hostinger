@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
 import { acquirePixLock, releasePixLock } from '@/lib/pixLock';
+import { signConversionToken } from '@/lib/tracking/eventId';
+import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
+import { dispatchReservationOutcome } from '@/lib/tracking/dispatcher';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
@@ -25,7 +28,8 @@ export async function GET(request: Request) {
      console.log(`[pix-status] orderId=${orderId} | status=${reservaLocal.status} | resNumber=${reservaLocal.resNumber}`);
 
      if (['CONFIRMED_PREPAID', 'ON_REQUEST'].includes(reservaLocal.status) && reservaLocal.resNumber) {
-         return NextResponse.json({ status: 'PAID', resNumber: reservaLocal.resNumber });
+         const existingTk = signConversionToken({ resNumber: reservaLocal.resNumber, merchantOrderId: reservaLocal.merchantOrderId });
+         return NextResponse.json({ status: 'PAID', resNumber: reservaLocal.resNumber, conversionToken: existingTk });
      }
 
      // Check PIX status for PENDING_PIX, ON_REQUEST, and any non-final status
@@ -119,7 +123,8 @@ export async function GET(request: Request) {
       // Reconsulta após obter o lock: outra requisição pode ter concluído no intervalo.
       const fresh = await prisma.localReservation.findUnique({ where: { id: reservaLocal.id } });
       if (fresh?.resNumber && ['CONFIRMED_PREPAID', 'ON_REQUEST'].includes(fresh.status)) {
-         return NextResponse.json({ status: 'PAID', resNumber: fresh.resNumber });
+         const existingTk = signConversionToken({ resNumber: fresh.resNumber, merchantOrderId: fresh.merchantOrderId });
+         return NextResponse.json({ status: 'PAID', resNumber: fresh.resNumber, conversionToken: existingTk });
       }
 
       console.log(`[pix-status] ✅ PIX PAGO! Processando reserva XRS para ${orderId}...`);
@@ -154,6 +159,8 @@ export async function GET(request: Request) {
           ...parsedData,
           paymentMethod: 'PIX',
           cieloPaymentId: paymentId,
+          cieloPaymentStatus,
+          isSandbox,
         };
       } catch (_) { }
 
@@ -215,7 +222,53 @@ export async function GET(request: Request) {
          }
       } catch(e){}
 
-      return NextResponse.json({ status: 'PAID', resNumber });
+      // Tracking Enterprise PIX confirmado (fail-safe + idempotência por merchantOrderId)
+      const conversionToken = resNumber
+        ? signConversionToken({ resNumber, merchantOrderId: reservaLocal.merchantOrderId })
+        : undefined;
+      try {
+        const attrRec = await prisma.trackingAttribution.findFirst({
+          where: { merchantOrderId: reservaLocal.merchantOrderId },
+        }).catch(() => null);
+        if (attrRec && resNumber) {
+          await prisma.trackingAttribution.update({
+            where: { id: attrRec.id },
+            data: { resNumber },
+          }).catch(() => {});
+        }
+        const savedConsent = attrRec?.consentSnapshot
+          ? parseConsentState(attrRec.consentSnapshot)
+          : getDefaultRestrictiveConsent();
+
+        await dispatchReservationOutcome({
+          resNumber,
+          merchantOrderId: reservaLocal.merchantOrderId,
+          sessionId: attrRec?.sessionId || parsedData?.journeySessionId || null,
+          paymentMethod: 'PIX',
+          cieloPaymentStatus,
+          reservationStatus: finalStatus,
+          operationalStatus: finalOpStatus,
+          amountInCents: cieloJson?.Payment?.Amount ?? reservaLocal.amountInCents,
+          isSandbox,
+          bookingData: parsedData.booking,
+          customerData: updatedCustomerData,
+          paymentSplit: parsedData.paymentSplit || parsedData.booking?.paymentSplit,
+          consent: savedConsent,
+          attribution: attrRec
+            ? {
+                firstTouch: attrRec.firstTouch as any,
+                lastTouch: attrRec.lastTouch as any,
+                fbp: attrRec.fbp || undefined,
+                fbc: attrRec.fbc || undefined,
+                gaClientId: attrRec.gaClientId || undefined,
+              }
+            : undefined,
+        });
+      } catch (trackErr: any) {
+        console.warn('[pix-status] Falha isolada de tracking:', trackErr?.message);
+      }
+
+      return NextResponse.json({ status: 'PAID', resNumber, ...(conversionToken && { conversionToken }) });
       } finally {
          releasePixLock(lockKey);
       }

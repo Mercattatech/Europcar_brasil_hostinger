@@ -5,6 +5,7 @@ import { useEffect, useState, Suspense } from "react";
 import Link from "next/link";
 import PaymentSplitBlocks from "@/components/checkout/PaymentSplitBlocks";
 import type { PaymentSplit } from "@/lib/europcar/paymentSplit";
+import { pushSafeDataLayerEvent, trackMetaSinglePixel } from "@/lib/tracking/browser";
 
 function ObrigadoContent() {
   const searchParams = useSearchParams();
@@ -48,37 +49,101 @@ function ObrigadoContent() {
     } catch { /* ignora */ }
   }, [resNumber]);
 
-  // Fire Google conversion event once
+  // Disparo verificado exclusivamente pelo backend (nunca confia em parâmetros de URL)
+  // Garante idempotência persistente no banco + proteção contra duplicidade e sandbox.
   useEffect(() => {
     if (conversionFired || !resNumber) return;
-    try {
-      const w = window as any;
-      if (typeof w.gtag === "function") {
-        w.gtag("event", "purchase", {
-          transaction_id: resNumber,
-          value: amountBRL,
-          currency: "BRL",
-          items: [{ item_name: "Reserva Europcar", quantity: 1 }],
-        });
-        console.log(`[obrigado] ✅ gtag purchase event fired: ${resNumber} R$ ${amountBRL}`);
-      }
-      // Also push to dataLayer for GTM
-      if (w.dataLayer) {
-        w.dataLayer.push({
-          event: "purchase",
+
+    let cancelled = false;
+    const fireVerifiedConversion = async () => {
+      try {
+        let tk = searchParams.get("tk") || "";
+        if (!tk) {
+          try {
+            tk = sessionStorage.getItem(`europcar_conversion_tk_${resNumber}`) || "";
+          } catch { /* ignore */ }
+        }
+        if (!tk) {
+          setConversionFired(true);
+          return;
+        }
+
+        const res = await fetch(
+          `/api/tracking/verify-conversion?res=${encodeURIComponent(resNumber)}&tk=${encodeURIComponent(tk)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) {
+          setConversionFired(true);
+          return;
+        }
+
+        const verifiedData = await res.json();
+        if (
+          !verifiedData?.verified ||
+          verifiedData.isSandbox ||
+          verifiedData.alreadySentBrowser ||
+          !verifiedData.consentAllowed ||
+          !verifiedData.dataLayerEvent ||
+          (!verifiedData.eligibleForPurchase && !verifiedData.eligibleForReservationConfirmed)
+        ) {
+          setConversionFired(true);
+          return;
+        }
+
+        // Envio único centralizado via dataLayer (GTM consome e evita disparo duplo gtag+dataLayer)
+        const pushed = pushSafeDataLayerEvent({
+          event: verifiedData.dataLayerEvent,
+          event_id: verifiedData.eventId,
+          transaction_id: verifiedData.transactionId,
+          payment_method: verifiedData.paymentMethod,
           ecommerce: {
-            transaction_id: resNumber,
-            value: amountBRL,
-            currency: "BRL",
-            items: [{ item_name: "Reserva Europcar", quantity: 1 }],
+            transaction_id: verifiedData.transactionId,
+            value: verifiedData.value,
+            currency: verifiedData.currency || "BRL",
+            items: verifiedData.items || [{ item_name: "Reserva Europcar", quantity: 1 }],
           },
         });
+
+        // Pixel Meta Browser (opcional e estritamente direcionado ao Pixel oficial 2293361004832895)
+        if (verifiedData.marketingAllowed) {
+          trackMetaSinglePixel(
+            verifiedData.eventName,
+            {
+              value: verifiedData.value,
+              currency: verifiedData.currency || "BRL",
+              content_ids: (verifiedData.items || []).map((i: any) => i.item_id),
+              content_type: "product",
+              order_id: verifiedData.transactionId,
+            },
+            verifiedData.eventId,
+            verifiedData.eventName !== "Purchase"
+          );
+        }
+
+        if (pushed) {
+          await fetch("/api/tracking/verify-conversion", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              res: resNumber,
+              tk,
+              eventId: verifiedData.eventId,
+              eventName: verifiedData.eventName,
+            }),
+          }).catch(() => {});
+        }
+      } catch (e) {
+        console.error("[obrigado] Erro isolado na verificação de conversão:", e);
+      } finally {
+        if (!cancelled) setConversionFired(true);
       }
-    } catch (e) {
-      console.error("[obrigado] Error firing conversion:", e);
-    }
-    setConversionFired(true);
-  }, [resNumber, amountBRL, conversionFired]);
+    };
+
+    fireVerifiedConversion();
+    return () => {
+      cancelled = true;
+    };
+  }, [resNumber, searchParams, conversionFired]);
 
   const methodLabel: Record<string, string> = {
     CREDIT: "Cartão de Crédito",

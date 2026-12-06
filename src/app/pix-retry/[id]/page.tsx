@@ -59,6 +59,9 @@ export default function PixRetryPage() {
           setPaid(true);
           setResNumber(data.resNumber || "");
           clearInterval(interval);
+          if (data.conversionToken && data.resNumber) {
+            try { sessionStorage.setItem(`europcar_conversion_tk_${data.resNumber}`, data.conversionToken); } catch {}
+          }
           // Redirect to thank you page
           const amt = pixData?.amount || 0;
           window.location.href = `/obrigado?res=${encodeURIComponent(data.resNumber || '')}&method=PIX&amount=${amt}`;
