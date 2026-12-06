@@ -1,3 +1,13 @@
+import type { Metadata } from 'next';
+import { buildPageMetadata } from '@/lib/seo/metadata';
+
+export const metadata: Metadata = buildPageMetadata({
+  title: 'Filiais e Estações de Retirada Europcar Brasil | Aeroportos',
+  description:
+    'Consulte as estações oficiais da Europcar Brasil em Guarulhos (GRUT01) e Galeão (GIGT01), além da rede internacional em mais de 140 países.',
+  path: '/filiais',
+});
+
 export default function Filiais() {
   return (
     <div className="min-h-screen bg-gray-50 pt-20">

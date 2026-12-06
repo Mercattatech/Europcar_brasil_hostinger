@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import { headers } from "next/headers";
 import "./globals.css";
+import { SITE_CANONICAL_URL } from "@/lib/seo/config";
+import { buildOrganizationSchema, buildWebSiteSchema, serializeJsonLd } from "@/lib/seo/schema";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -14,8 +16,27 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Europcar Brasil - Aluguel de Carros",
-  description: "Plataforma oficial Europcar Brasil para aluguel e reservas de carros.",
+  metadataBase: new URL(SITE_CANONICAL_URL),
+  title: {
+    default: "Aluguel de Carros no Brasil e Exterior | Europcar",
+    template: "%s | Europcar Brasil",
+  },
+  description:
+    "Alugue seu carro no Brasil, Europa e outros destinos internacionais. Reserve pelo site oficial da Europcar Brasil e conheça as condições de pagamento.",
+  openGraph: {
+    type: "website",
+    siteName: "Europcar Brasil",
+    locale: "pt_BR",
+    title: "Aluguel de Carros no Brasil e Exterior | Europcar",
+    description:
+      "Alugue seu carro no Brasil, Europa e outros destinos internacionais. Reserve pelo site oficial da Europcar Brasil.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Aluguel de Carros no Brasil e Exterior | Europcar",
+    description:
+      "Alugue seu carro no Brasil, Europa e outros destinos internacionais pelo site oficial da Europcar Brasil.",
+  },
   icons: {
     icon: [
       { url: "https://www.europcar.com/favicon.ico", sizes: "any" },
@@ -72,6 +93,12 @@ export default async function RootLayout({
               data-europcar-tag="true"
               data-gtm-id={gtmId}
               dangerouslySetInnerHTML={{ __html: gtmHeadScript }}
+            />
+            <script
+              type="application/ld+json"
+              dangerouslySetInnerHTML={{
+                __html: serializeJsonLd([buildOrganizationSchema(), buildWebSiteSchema()]),
+              }}
             />
           </>
         )}
