@@ -16,6 +16,11 @@ import type { PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { getActor, validatePaymentLinkForSale, registerSellerSale } from '@/lib/sellers';
 import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory, isBlockedTestEmail, isFakePhone } from '@/lib/europcar/validate';
 import { normalizeDriverDocument, buildCieloCustomer } from '@/lib/europcar/driverDocument';
+import { checkAdmin } from '@/lib/checkAdmin';
+import { parseConsentFromCookieHeader } from '@/lib/tracking/consent';
+import { extractAttributionFromRequest } from '@/lib/tracking/attribution';
+import { signConversionToken } from '@/lib/tracking/eventId';
+import { dispatchReservationOutcome, upsertTrackingAttribution } from '@/lib/tracking/dispatcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -251,6 +256,7 @@ export async function POST(request: Request) {
       // 1. Iniciar transação CIELO baseada no paymentData.method
       let cieloLog = "Não enviou para Cielo";
       let pixData: any = null;
+      let cieloPaymentStatus: number | null = null;
 
       // CRITICAL: força coerção explícita de boolean para isSandbox
       // Evita bugs onde raw SQL retorna tipo inesperado ou migration não rodou
@@ -379,6 +385,7 @@ export async function POST(request: Request) {
          }
 
          cieloLog = "Sucesso PIX Cielo.";
+         cieloPaymentStatus = Number(cieloResponseJson.Payment.Status ?? 12);
          pixData = {
             qrCodeBase64: cieloResponseJson.Payment.QrCodeBase64Image,
             qrCodeString: cieloResponseJson.Payment.QrCodeString,
@@ -561,6 +568,7 @@ export async function POST(request: Request) {
          }
 
          cieloLog = "Sucesso Cartão Cielo: " + cieloResponseJson.Payment.ReturnMessage;
+         cieloPaymentStatus = Number(cieloResponseJson.Payment.Status ?? 2);
          paymentApproved = true;
          // Cartão cobrado agora pela Cielo (Capture:true) → XRS recebe prepaidMode="PP".
          capturedCreditCard = { number: cardNumClean, holderName: paymentData.creditCard.name, validity: validityFormatted, cardIssuer, captured: true };
@@ -1025,6 +1033,8 @@ export async function POST(request: Request) {
                 // NÃO afeta lógica de cobrança (estrutura de pagamento inalterada)
                 paymentMethod: paymentData.method,  // 'PIX' | 'CREDIT' | 'BALCAO' | 'VOUCHER'
                 cieloPaymentId: pixData?.paymentId || cieloPaymentId || null,
+                cieloPaymentStatus,
+                isSandbox: isSandboxMode,
                 systemLogOrigem: logOrigem,
                 ...(cardLastFour && { cardLastFour }), // apenas **** **** **** 1234
                 // Split de pagamento XRS (payerList) — auditoria do que foi cobrado online
@@ -1135,6 +1145,64 @@ export async function POST(request: Request) {
         });
       }
 
+      // 6. Infraestrutura Enterprise de Tracking & Atribuição (100% fail-safe / não bloqueante)
+      let conversionToken: string | undefined;
+      try {
+        const reqConsent = parseConsentFromCookieHeader(request.headers.get('cookie'));
+        const reqAttribution = extractAttributionFromRequest(request.headers, customerData?.trackingAttribution || null);
+        const sessionIdForAttr = customerData?.journeySessionId || null;
+
+        if (sessionIdForAttr) {
+          await upsertTrackingAttribution({
+            sessionId: sessionIdForAttr,
+            merchantOrderId: finalMerchantOrderId,
+            resNumber: finalResNumber || null,
+            attribution: reqAttribution,
+            consent: reqConsent,
+          });
+        }
+
+        if (finalResNumber && paymentData.method !== 'PIX') {
+          conversionToken = signConversionToken({
+            resNumber: finalResNumber,
+            merchantOrderId: finalMerchantOrderId,
+          });
+
+          await dispatchReservationOutcome({
+            resNumber: finalResNumber,
+            merchantOrderId: finalMerchantOrderId,
+            sessionId: sessionIdForAttr,
+            paymentMethod: paymentData.method,
+            cieloPaymentStatus,
+            reservationStatus: isOnRequest ? 'ON_REQUEST' : (paymentData.method === 'BALCAO' ? 'CONFIRMED_NON_PREPAID' : 'CONFIRMED_PREPAID'),
+            operationalStatus: xrsStatusCode || (isOnRequest ? 'R' : 'S'),
+            amountInCents: paymentData.amountInCents || 0,
+            isSandbox: isSandboxMode,
+            bookingData,
+            customerData: {
+              ...customerData,
+              trackingConsent: reqConsent,
+              trackingAttribution: reqAttribution,
+            },
+            paymentSplit,
+            consent: reqConsent,
+            attribution: reqAttribution,
+            clientIpAddress: ip !== 'Desconhecido' ? ip : undefined,
+            clientUserAgent: request.headers.get('user-agent') || undefined,
+          });
+        } else if (paymentData.method === 'PIX' && sessionIdForAttr) {
+          // Persistimos consentimento/atribuição dentro do customerData? Não altera o fluxo — usamos TrackingAttribution por merchantOrderId
+          await upsertTrackingAttribution({
+            sessionId: sessionIdForAttr,
+            merchantOrderId: finalMerchantOrderId,
+            attribution: reqAttribution,
+            consent: reqConsent,
+          });
+        }
+      } catch (trackErr: any) {
+        console.warn('[reservas] Erro isolado de tracking (reserva preservada):', trackErr?.message);
+      }
+
       return NextResponse.json({
          success: true,
          resNumber: finalResNumber,
@@ -1143,6 +1211,7 @@ export async function POST(request: Request) {
          onRequest: isOnRequest,
          onRequestItems,
          accountCreated,
+         ...(conversionToken && { conversionToken }),
          ...(paymentSplit && { paymentSplit }),
          cieloLog: `${cieloLog} | ${logOrigem}`
       });
@@ -1191,6 +1260,9 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  if (!(await checkAdmin())) {
+     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const { searchParams } = new URL(request.url);
   const resNumber = searchParams.get('resNumber');
 

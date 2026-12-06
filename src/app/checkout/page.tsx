@@ -671,6 +671,9 @@ export default function CheckoutPage() {
           if (d.status === "PAID" && d.resNumber) {
             setResNumber(d.resNumber);
             clearInterval(pollTimer);
+            if (d.conversionToken) {
+              try { sessionStorage.setItem(`europcar_conversion_tk_${d.resNumber}`, d.conversionToken); } catch {}
+            }
             // Journey tracking — Step 5: PIX payment confirmed
             try {
               const sessionId = sessionStorage.getItem("europcar_journey_session");
@@ -905,6 +908,7 @@ export default function CheckoutPage() {
   // (falha, não elegível, desabilitado) — a cobrança segue sem Liability Shift.
   const submitReservation = async (threeDsAuth?: { cavv: string; xid: string; eci: string; version: string; referenceId: string }) => {
     try {
+      const journeySessionId = sessionStorage.getItem("europcar_journey_session") || undefined;
       const res = await fetch("/api/reservas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -919,6 +923,7 @@ export default function CheckoutPage() {
             documentType,
             cpf: documentType === "CPF" ? cpf : "",
             passport: documentType === "PASSPORT" ? passport : "",
+            journeySessionId,
             ...buildOptionalTravelData(),
             ...(pidAcknowledged ? { pidAcknowledged: true, pidAcknowledgedAt: new Date().toISOString() } : {}),
           },
@@ -988,6 +993,9 @@ export default function CheckoutPage() {
           } catch { }
           // Redirect to thank you page after a brief delay (let on-request UI show first)
           rememberSplitForConfirmation(json.resNumber, json.paymentSplit);
+          if (json.conversionToken) {
+            try { sessionStorage.setItem(`europcar_conversion_tk_${json.resNumber}`, json.conversionToken); } catch {}
+          }
           setTimeout(() => {
             window.location.href = (() => {
               const redirectAmount = paymentMethod === 'BALCAO' ? balcaoFullAmountCents : amountInCents;
@@ -1025,6 +1033,9 @@ export default function CheckoutPage() {
           } catch { }
           // Redirect to thank you page
           rememberSplitForConfirmation(json.resNumber, json.paymentSplit);
+          if (json.conversionToken) {
+            try { sessionStorage.setItem(`europcar_conversion_tk_${json.resNumber}`, json.conversionToken); } catch {}
+          }
           window.location.href = (() => {
               const redirectAmount = paymentMethod === 'BALCAO' ? balcaoFullAmountCents : amountInCents;
               const base = `/obrigado?res=${encodeURIComponent(json.resNumber)}&method=${paymentMethod === 'BALCAO' ? 'BALCAO' : 'CREDIT'}&amount=${redirectAmount}`;

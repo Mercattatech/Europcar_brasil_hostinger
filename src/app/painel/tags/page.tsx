@@ -10,6 +10,7 @@ export default function PainelTags() {
    const [loading, setLoading] = useState(true);
    const [saving, setSaving] = useState(false);
    const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
+   const [trackingHealth, setTrackingHealth] = useState<any>(null);
 
    const showToast = (msg: string, t: "success" | "error" = "success") => {
       setToast({ message: msg, type: t });
@@ -27,6 +28,13 @@ export default function PainelTags() {
             setLoading(false);
          })
          .catch(() => setLoading(false));
+
+      fetch("/api/admin/tracking/health?days=30")
+         .then((res) => (res.ok ? res.json() : null))
+         .then((data) => {
+            if (data) setTrackingHealth(data);
+         })
+         .catch(() => {});
    }, []);
 
    const handleSave = async (e: React.FormEvent) => {
@@ -304,6 +312,68 @@ export default function PainelTags() {
                </div>
             </div>
          </div>
+
+         {/* Observabilidade CAPI / GA4 / Conciliação Comercial */}
+         {trackingHealth && (
+            <div className="bg-gray-900 border border-gray-800 rounded-xl p-6 space-y-4">
+               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                     <h3 className="text-sm font-bold text-white">🛰️ Saúde do Tracking Server-Side (Meta CAPI &amp; GA4)</h3>
+                     <p className="text-xs text-gray-400">
+                        Últimos {trackingHealth.periodDays} dias · Pixel Oficial {trackingHealth.config?.metaPixelId}
+                     </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                     <span className={`px-2 py-1 rounded ${trackingHealth.config?.trackingEnabled ? "bg-green-500/15 text-green-400" : "bg-yellow-500/15 text-yellow-300"}`}>
+                        {trackingHealth.config?.trackingEnabled ? "TRACKING ATIVO" : "TRACKING PAUSADO (FLAG)"}
+                     </span>
+                     <span className={`px-2 py-1 rounded ${trackingHealth.config?.dryRun ? "bg-blue-500/15 text-blue-300" : "bg-emerald-500/15 text-emerald-300"}`}>
+                        {trackingHealth.config?.dryRun ? "MODO DRY-RUN" : "ENVIO REAL"}
+                     </span>
+                  </div>
+               </div>
+
+               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="bg-black/40 border border-gray-800 rounded-lg p-3">
+                     <span className="text-gray-400 block">Eventos Enviados</span>
+                     <span className="text-lg font-black text-green-400">{trackingHealth.outbox?.statusCounts?.SENT ?? 0}</span>
+                  </div>
+                  <div className="bg-black/40 border border-gray-800 rounded-lg p-3">
+                     <span className="text-gray-400 block">Descartados (Flag/Consent/Sandbox)</span>
+                     <span className="text-lg font-black text-amber-300">{trackingHealth.outbox?.statusCounts?.SKIPPED ?? 0}</span>
+                  </div>
+                  <div className="bg-black/40 border border-gray-800 rounded-lg p-3">
+                     <span className="text-gray-400 block">Falhas</span>
+                     <span className="text-lg font-black text-red-400">{trackingHealth.outbox?.statusCounts?.FAILED ?? 0}</span>
+                  </div>
+                  <div className="bg-black/40 border border-gray-800 rounded-lg p-3">
+                     <span className="text-gray-400 block">Reservas Sandbox Excluídas</span>
+                     <span className="text-lg font-black text-gray-300">{trackingHealth.commercial?.sandboxExcludedCount ?? 0}</span>
+                  </div>
+               </div>
+
+               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-gray-800">
+                  <div>
+                     <span className="text-gray-400 block">Receita Online Paga (Produção)</span>
+                     <span className="text-sm font-bold text-white">
+                        R$ {Number(trackingHealth.commercial?.onlinePaidBRL || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                     </span>
+                  </div>
+                  <div>
+                     <span className="text-gray-400 block">Valor Bruto de Reservas</span>
+                     <span className="text-sm font-bold text-gray-200">
+                        R$ {Number(trackingHealth.commercial?.grossBRL || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                     </span>
+                  </div>
+                  <div>
+                     <span className="text-gray-400 block">Abandono de Checkout ({trackingHealth.funnel?.abandonedCheckout ?? 0}/{trackingHealth.funnel?.reachedCheckout ?? 0})</span>
+                     <span className="text-sm font-bold text-orange-300">
+                        {trackingHealth.funnel?.checkoutAbandonmentRatePct ?? 0}%
+                     </span>
+                  </div>
+               </div>
+            </div>
+         )}
       </div>
    );
 }

@@ -3,6 +3,8 @@ import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { voidCieloPayment } from '@/lib/cielo/cieloClient';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
+import { dispatchCancellationOrRefund } from '@/lib/tracking/dispatcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,6 +48,37 @@ export async function POST(request: Request) {
 
     if (result.voided) {
       console.log(`[admin/void-payment] ✅ Estorno bem-sucedido: ${paymentId}`);
+      try {
+        const resMatches = await prisma.localReservation.findMany({
+          take: 50,
+          orderBy: { createdAt: 'desc' },
+        });
+        const matched = resMatches.find((r) => {
+          try {
+            const cd: any = typeof r.customerData === 'string' ? JSON.parse(r.customerData) : r.customerData;
+            return cd?.paymentId === paymentId.trim() || cd?.cieloPaymentId === paymentId.trim();
+          } catch { return false; }
+        });
+        if (matched) {
+          const cd: any = typeof matched.customerData === 'string' ? JSON.parse(matched.customerData) : (matched.customerData || {});
+          const attrRec = matched.resNumber
+            ? await prisma.trackingAttribution.findFirst({ where: { resNumber: matched.resNumber } }).catch(() => null)
+            : null;
+          await dispatchCancellationOrRefund({
+            type: 'RefundConfirmed',
+            resNumber: matched.resNumber,
+            transactionId: matched.merchantOrderId,
+            paymentId: paymentId.trim(),
+            valueBRL: matched.amountInCents ? matched.amountInCents / 100 : undefined,
+            isSandbox,
+            consent: attrRec?.consentSnapshot ? parseConsentState(attrRec.consentSnapshot) : getDefaultRestrictiveConsent(),
+            customerEmail: cd?.email,
+            customerPhone: cd?.telefone,
+          });
+        }
+      } catch (trackErr: any) {
+        console.warn('[admin/void-payment] Falha isolada de tracking:', trackErr?.message);
+      }
       return NextResponse.json({ success: true, message: `Pagamento ${paymentId} estornado com sucesso.` });
     } else {
       console.error(`[admin/void-payment] ❌ Estorno falhou: ${result.message}`);
