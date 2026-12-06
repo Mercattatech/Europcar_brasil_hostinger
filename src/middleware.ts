@@ -8,6 +8,20 @@ import {
    mergeAttributionPayload,
 } from '@/lib/tracking/attribution';
 
+import {
+   SEO_CANONICAL_REDIRECT_ENABLED,
+   SITE_CANONICAL_URL,
+   classifyRouteIndexability,
+} from '@/lib/seo/config';
+import { isProtectedCheckoutRoute } from '@/lib/tracking/config';
+
+const maintenanceCache: { checkedAt: number; maintenance: boolean; redirectUrl: string } = {
+   checkedAt: 0,
+   maintenance: false,
+   redirectUrl: '',
+};
+const MAINTENANCE_TTL_MS = 10_000;
+
 /**
  * Middleware que intercepta requisições ANTES da renderização.
  * Verifica se o site está em modo manutenção e redireciona se necessário.
@@ -35,29 +49,73 @@ export async function middleware(request: NextRequest) {
       return NextResponse.next({ request: { headers: requestHeaders } });
    }
 
-   try {
-      // Construir URL absoluta para a API de status
-      const protocol = request.headers.get('x-forwarded-proto') || 'https';
-      const host = request.headers.get('host') || request.nextUrl.host;
-      // Cache-bust: adicionar timestamp para garantir que nunca use cache
-      const statusUrl = `${protocol}://${host}/api/maintenance/status?_t=${Date.now()}`;
-
-      const res = await fetch(statusUrl, {
-         method: 'GET',
-         cache: 'no-store',
-         headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
-         },
-      });
-
-      if (res.ok) {
-         const data = await res.json();
-         if (data.maintenance && data.redirectUrl) {
-            // Redirect 307 (temporário) para o URL cadastrado
-            return NextResponse.redirect(data.redirectUrl, 307);
+   // ── Redirecionamento Canônico Opcional (controlado por flag SEO_CANONICAL_REDIRECT_ENABLED) ──
+   // Nunca redireciona rotas de pagamento, APIs, autenticação ou webhooks.
+   if (
+      SEO_CANONICAL_REDIRECT_ENABLED &&
+      request.method === 'GET' &&
+      !isProtectedCheckoutRoute(pathname) &&
+      !pathname.startsWith('/login') &&
+      !pathname.startsWith('/comunicado')
+   ) {
+      try {
+         const canonicalHost = new URL(SITE_CANONICAL_URL).hostname.toLowerCase();
+         const reqHost = (request.headers.get('host') || request.nextUrl.host || '')
+            .split(':')[0]
+            .toLowerCase();
+         if (
+            reqHost &&
+            canonicalHost &&
+            reqHost !== canonicalHost &&
+            (reqHost === 'europcar.com.br' || reqHost === 'www.europcar.com.br')
+         ) {
+            const target = new URL(request.nextUrl.toString());
+            target.protocol = 'https:';
+            target.host = canonicalHost;
+            return NextResponse.redirect(target.toString(), 308);
          }
+      } catch {
+         // Nunca bloqueia navegação em caso de erro
+      }
+   }
+
+   try {
+      const now = Date.now();
+      let isMaint = maintenanceCache.maintenance;
+      let maintRedirect = maintenanceCache.redirectUrl;
+
+      if (now - maintenanceCache.checkedAt > MAINTENANCE_TTL_MS) {
+         const protocol = request.headers.get('x-forwarded-proto') || 'https';
+         const host = request.headers.get('host') || request.nextUrl.host;
+         const statusUrl = `${protocol}://${host}/api/maintenance/status?_t=${now}`;
+         const controller = new AbortController();
+         const timeout = setTimeout(() => controller.abort(), 1500);
+         try {
+            const res = await fetch(statusUrl, {
+               method: 'GET',
+               cache: 'no-store',
+               signal: controller.signal,
+               headers: {
+                  'Content-Type': 'application/json',
+                  'Cache-Control': 'no-cache, no-store, must-revalidate',
+                  'Pragma': 'no-cache',
+               },
+            });
+            if (res.ok) {
+               const data = await res.json();
+               isMaint = Boolean(data.maintenance);
+               maintRedirect = String(data.redirectUrl || '');
+               maintenanceCache.checkedAt = now;
+               maintenanceCache.maintenance = isMaint;
+               maintenanceCache.redirectUrl = maintRedirect;
+            }
+         } finally {
+            clearTimeout(timeout);
+         }
+      }
+
+      if (isMaint && maintRedirect) {
+         return NextResponse.redirect(maintRedirect, 307);
       }
    } catch (error) {
       // Em caso de erro, não bloqueia o site — deixa passar
@@ -134,6 +192,11 @@ export async function middleware(request: NextRequest) {
          }
       }
    } catch { /* atribuição nunca bloqueia resposta */ }
+
+   const indexability = classifyRouteIndexability(pathname);
+   if (!indexability.indexable) {
+      response.headers.set('X-Robots-Tag', indexability.robotsHeader);
+   }
 
    return response;
 }

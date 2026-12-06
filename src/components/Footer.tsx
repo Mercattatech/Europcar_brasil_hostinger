@@ -136,6 +136,26 @@ export default function Footer() {
           </div>
         </div>
 
+        {/* Links Estratégicos SEO, Destinos e Idiomas */}
+        <div className="border-t border-gray-800/70">
+          <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-center md:justify-between gap-3 text-[11px] text-gray-400">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+              <a href="/aluguel-de-carros" className="hover:text-white transition-colors">Destinos</a>
+              <a href="/aluguel-de-carros/europa" className="hover:text-white transition-colors">Aluguel na Europa</a>
+              <a href="/aluguel-de-carros/brasil" className="hover:text-white transition-colors">Brasil</a>
+              <a href="/unidades" className="hover:text-white transition-colors">Unidades</a>
+              <a href="/guias" className="hover:text-white transition-colors">Guias de Viagem</a>
+              <a href="/aluguel-mensal" className="hover:text-white transition-colors">Aluguel Mensal</a>
+              <a href="/aluguel-para-empresas" className="hover:text-white transition-colors">Empresas</a>
+            </div>
+            <div className="flex items-center gap-3">
+              <a href="/en" className="hover:text-white transition-colors">English</a>
+              <span aria-hidden="true">·</span>
+              <a href="/es" className="hover:text-white transition-colors">Español</a>
+            </div>
+          </div>
+        </div>
+
         {/* Bottom bar */}
         <div className="border-t border-gray-800">
           <div className="max-w-6xl mx-auto px-4 py-4 flex flex-col items-center gap-2">

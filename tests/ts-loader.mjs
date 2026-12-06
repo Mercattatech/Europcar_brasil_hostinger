@@ -12,6 +12,8 @@ export async function resolve(specifier, context, nextResolve) {
   let target = specifier;
   if (specifier.startsWith('@/')) {
     target = pathToFileURL(path.join(rootDir, 'src', specifier.slice(2))).href;
+  } else if (specifier === 'next/server' || specifier === 'next/headers' || specifier === 'next/navigation') {
+    target = specifier + '.js';
   }
 
   if (

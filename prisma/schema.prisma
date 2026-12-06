@@ -846,3 +846,269 @@ model TrackingAttribution {
   @@index([merchantOrderId])
   @@index([journeyId])
 }
+
+// ============================================================================
+// EUROPCAR SEO & GEO ENGINE — Modelos Aditivos
+// ============================================================================
+
+model SeoSettings {
+  id                       String   @id @default(cuid())
+  canonicalUrl             String   @default("https://europcar.com.br")
+  canonicalRedirectEnabled Boolean  @default(false)
+  defaultTitleTemplate     String   @default("%s | Europcar Brasil")
+  defaultDescription       String?  @db.Text
+  organizationJson         Json?
+  crawlerPolicyJson        Json?
+  llmsTxtEnabled           Boolean  @default(true)
+  searchConsoleConfigJson  Json?
+  updatedBy                String?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+}
+
+model SeoPage {
+  id                 String           @id @default(cuid())
+  slug               String
+  locale             String           @default("pt-BR")
+  category           String           @default("commercial")
+  parentSlug         String?
+  adminName          String
+  title              String
+  h1                 String
+  subtitle           String?
+  content            String           @db.Text
+  heroImageUrl       String?
+  heroImageAlt       String?
+  metaTitle          String
+  metaDescription    String           @db.Text
+  canonicalUrl       String?
+  ogTitle            String?
+  ogDescription      String?          @db.Text
+  ogImageUrl         String?
+  indexable          Boolean          @default(true)
+  follow             Boolean          @default(true)
+  faqsJson           Json?
+  internalLinksJson  Json?
+  ctaLabel           String?
+  ctaHref            String?
+  bookingStationCode String?
+  bookingStationName String?
+  authorName         String?
+  reviewerName       String?
+  status             String           @default("DRAFT") // DRAFT | IN_REVIEW | APPROVED | SCHEDULED | PUBLISHED | ARCHIVED
+  scheduledAt        DateTime?
+  publishedAt        DateTime?
+  revision           Int              @default(1)
+  createdBy          String?
+  updatedBy          String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  versions           SeoPageVersion[]
+
+  @@unique([locale, slug])
+  @@index([status, locale])
+  @@index([indexable])
+}
+
+model SeoPageVersion {
+  id           String   @id @default(cuid())
+  pageId       String
+  page         SeoPage  @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  revision     Int
+  snapshotJson Json
+  changeNote   String?
+  createdBy    String?
+  createdAt    DateTime @default(now())
+
+  @@index([pageId, revision])
+}
+
+model SeoDestination {
+  id                    String    @id @default(cuid())
+  slug                  String
+  locale                String    @default("pt-BR")
+  continent             String    @default("América do Sul")
+  country               String
+  countryCode           String    @default("BR")
+  region                String?
+  city                  String?
+  iataCode              String?
+  stationCode           String?
+  stationName           String?
+  currency              String    @default("BRL")
+  isInternational       Boolean   @default(false)
+  commercialIntro       String    @db.Text
+  touristGuide          String?   @db.Text
+  pickupInfo            String?   @db.Text
+  returnInfo            String?   @db.Text
+  documentationInfo     String?   @db.Text
+  trafficRules          String?   @db.Text
+  tollsInfo             String?   @db.Text
+  parkingInfo           String?   @db.Text
+  vehicleCategoriesJson Json?
+  faqsJson              Json?
+  sourcesJson           Json?
+  heroImageUrl          String?
+  metaTitle             String
+  metaDescription       String    @db.Text
+  canonicalUrl          String?
+  indexable             Boolean   @default(true)
+  status                String    @default("PUBLISHED")
+  reviewedAt            DateTime?
+  publishedAt           DateTime?
+  createdBy             String?
+  updatedBy             String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([locale, slug])
+  @@index([status, isInternational])
+}
+
+model SeoStation {
+  id                String    @id @default(cuid())
+  slug              String
+  locale            String    @default("pt-BR")
+  stationCode       String
+  name              String
+  address           String
+  city              String
+  state             String?
+  postalCode        String?
+  country           String    @default("BR")
+  phone             String
+  openingHoursJson  Json?
+  latitude          Float?
+  longitude         Float?
+  servicesJson      Json?
+  pickupInfo        String?   @db.Text
+  returnInfo        String?   @db.Text
+  parkingInfo       String?   @db.Text
+  accessibilityInfo String?   @db.Text
+  gbpUrl            String?
+  heroImageUrl      String?
+  metaTitle         String
+  metaDescription   String    @db.Text
+  indexable         Boolean   @default(true)
+  status            String    @default("PUBLISHED")
+  publishedAt       DateTime?
+  createdBy         String?
+  updatedBy         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([locale, slug])
+  @@index([stationCode])
+  @@index([status])
+}
+
+model SeoArticle {
+  id                      String    @id @default(cuid())
+  slug                    String
+  locale                  String    @default("pt-BR")
+  clusterSlug             String
+  category                String
+  title                   String
+  directAnswer            String    @db.Text
+  summary                 String    @db.Text
+  content                 String    @db.Text
+  tableDataJson           Json?
+  faqsJson                Json?
+  sourcesJson             Json?
+  relatedDestinationsJson Json?
+  ctaLabel                String?
+  ctaHref                 String?
+  authorName              String?
+  reviewerName            String?
+  metaTitle               String
+  metaDescription         String    @db.Text
+  canonicalUrl            String?
+  indexable               Boolean   @default(true)
+  status                  String    @default("PUBLISHED")
+  reviewedAt              DateTime?
+  publishedAt             DateTime?
+  createdBy               String?
+  updatedBy               String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@unique([locale, slug])
+  @@index([clusterSlug, status])
+}
+
+model SeoRedirect {
+  id         String   @id @default(cuid())
+  sourcePath String   @unique
+  targetUrl  String
+  statusCode Int      @default(301)
+  active     Boolean  @default(true)
+  reason     String?
+  hits       Int      @default(0)
+  createdBy  String?
+  updatedBy  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([active])
+}
+
+model SeoAudit {
+  id           String          @id @default(cuid())
+  healthScore  Int
+  pagesScanned Int
+  p0Count      Int             @default(0)
+  p1Count      Int             @default(0)
+  p2Count      Int             @default(0)
+  summaryJson  Json?
+  createdBy    String?
+  createdAt    DateTime        @default(now())
+  issues       SeoAuditIssue[]
+
+  @@index([createdAt])
+}
+
+model SeoAuditIssue {
+  id             String   @id @default(cuid())
+  auditId        String
+  audit          SeoAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  url            String
+  issueType      String
+  severity       String   // P0 | P1 | P2
+  evidence       String   @db.Text
+  recommendation String   @db.Text
+  status         String   @default("OPEN") // OPEN | RESOLVED | IGNORED
+  createdAt      DateTime @default(now())
+
+  @@index([auditId, severity])
+  @@index([status])
+}
+
+model SeoPerformanceSnapshot {
+  id             String   @id @default(cuid())
+  propertyUrl    String
+  periodDays     Int
+  clicks         Int      @default(0)
+  impressions    Int      @default(0)
+  ctr            Float    @default(0)
+  avgPosition    Float    @default(0)
+  topQueriesJson Json?
+  topPagesJson   Json?
+  byCountryJson  Json?
+  byDeviceJson   Json?
+  syncedAt       DateTime @default(now())
+
+  @@index([propertyUrl, syncedAt])
+}
+
+model SeoPublishLog {
+  id          String   @id @default(cuid())
+  entityType  String
+  entityId    String
+  action      String
+  actorEmail  String
+  diffSummary String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
