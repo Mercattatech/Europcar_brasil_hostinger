@@ -1,5 +1,12 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { parseConsentFromCookieHeader } from '@/lib/tracking/consent';
+import {
+   SERVER_ATTRIBUTION_COOKIE_NAME,
+   extractTouchFromSearchParams,
+   hasCampaignSignal,
+   mergeAttributionPayload,
+} from '@/lib/tracking/attribution';
 
 /**
  * Middleware que intercepta requisições ANTES da renderização.
@@ -100,6 +107,31 @@ export async function middleware(request: NextRequest) {
          }).catch(() => {}); // fire-and-forget
       } catch { /* ignore */ }
    }
+
+   // ── Atribuição LGPD (First-Touch / Last-Touch) fora do fluxo ?ref= ──
+   try {
+      const consent = parseConsentFromCookieHeader(request.headers.get('cookie'));
+      if (consent.decided && (consent.analytics || consent.marketing)) {
+         const touch = extractTouchFromSearchParams(request.nextUrl.searchParams, {
+            landingPage: request.nextUrl.toString(),
+            referrer: request.headers.get('referer') || undefined,
+         });
+         if (hasCampaignSignal(touch)) {
+            let existingAttr: any = null;
+            const rawAttrCookie = request.cookies.get(SERVER_ATTRIBUTION_COOKIE_NAME)?.value;
+            if (rawAttrCookie) {
+               try { existingAttr = JSON.parse(decodeURIComponent(rawAttrCookie)); } catch {}
+            }
+            const merged = mergeAttributionPayload(existingAttr, touch);
+            response.cookies.set(SERVER_ATTRIBUTION_COOKIE_NAME, JSON.stringify(merged), {
+               maxAge: 60 * 60 * 24 * 30,
+               path: '/',
+               httpOnly: false,
+               sameSite: 'lax',
+            });
+         }
+      }
+   } catch { /* atribuição nunca bloqueia resposta */ }
 
    return response;
 }
