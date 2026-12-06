@@ -793,3 +793,56 @@ model McpToken {
 
   @@index([userId])
 }
+
+// ── Outbox transacional e deduplicação persistente de eventos de tracking (Meta CAPI / GA4 / Browser) ──
+model TrackingEventOutbox {
+  id             String    @id @default(cuid())
+  eventId        String
+  eventName      String
+  destination    String    // META_CAPI | GA4_MP | BROWSER_VERIFIED
+  status         String    @default("PENDING") // PENDING | PROCESSING | SENT | FAILED | SKIPPED
+  skipReason     String?
+  dedupeKey      String    @unique
+  transactionId  String?
+  journeyId      String?
+  resNumber      String?
+  isSandbox      Boolean   @default(false)
+  valueBRL       Float?
+  currency       String?   @default("BRL")
+  payloadJson    Json?
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  nextRetryAt    DateTime?
+  lastError      String?   @db.Text
+  responseStatus Int?
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, nextRetryAt])
+  @@index([eventName])
+  @@index([resNumber])
+  @@index([createdAt])
+}
+
+// ── Atribuição First-Touch / Last-Touch e snapshot de consentimento LGPD ──
+model TrackingAttribution {
+  id              String   @id @default(cuid())
+  sessionId       String   @unique
+  journeyId       String?
+  merchantOrderId String?
+  resNumber       String?
+  firstTouch      Json?
+  lastTouch       Json?
+  fbp             String?
+  fbc             String?
+  gaClientId      String?
+  consentSnapshot Json?
+  deviceType      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([resNumber])
+  @@index([merchantOrderId])
+  @@index([journeyId])
+}
