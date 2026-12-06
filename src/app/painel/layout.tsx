@@ -37,6 +37,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel/resumo-email", label: "Resumo dos E-mails", icon: "📧" },
    ] },
    { id: "conteudo", label: "Conteúdo & Site", icon: "🌐", items: [
+      { href: "/painel/seo", label: "SEO & GEO Engine", icon: "🔎" },
       { href: "/painel/conteudo-site", label: "Conteúdo do Site", icon: "🌐" },
       { href: "/painel/termos", label: "Termos e Condições", icon: "📜" },
       { href: "/painel/resumo-checkout", label: "Resumo do Checkout", icon: "🧾" },
