@@ -7,6 +7,8 @@ import { checkAdmin } from '@/lib/checkAdmin';
 import { requireStepUp2FA, verifyReservationActionToken } from '@/lib/security/twoFactor';
 import prisma from '@/lib/prisma';
 import { sendTransactionalEmail } from '@/lib/emailService';
+import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
+import { dispatchCancellationOrRefund } from '@/lib/tracking/dispatcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -185,6 +187,24 @@ export async function POST(request: Request) {
           data: { status: 'CANCELLED' }
         });
         voidCieloPaymentForLocalReservation(localRes.id).catch(() => {});
+
+        try {
+          const cdParsed: any = typeof localRes.customerData === 'string' ? JSON.parse(localRes.customerData) : (localRes.customerData || {});
+          const attrRec = await prisma.trackingAttribution.findFirst({ where: { resNumber } }).catch(() => null);
+          const consent = attrRec?.consentSnapshot ? parseConsentState(attrRec.consentSnapshot) : getDefaultRestrictiveConsent();
+          await dispatchCancellationOrRefund({
+            type: 'ReservationCancelled',
+            resNumber,
+            transactionId: localRes.merchantOrderId,
+            valueBRL: localRes.amountInCents ? localRes.amountInCents / 100 : undefined,
+            isSandbox: cdParsed?.isSandbox === true,
+            consent,
+            customerEmail: cdParsed?.email,
+            customerPhone: cdParsed?.telefone,
+          });
+        } catch (trackErr: any) {
+          console.warn('[cancelReservation] Falha isolada de tracking:', trackErr?.message);
+        }
 
         // Trigger Email
         if (localRes?.customerData) {
