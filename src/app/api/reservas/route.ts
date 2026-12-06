@@ -15,6 +15,7 @@ import { resolveBookedPaymentSplit } from '@/lib/europcar/paymentSplitBooking';
 import type { PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { getActor, validatePaymentLinkForSale, registerSellerSale } from '@/lib/sellers';
 import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory, isBlockedTestEmail, isFakePhone } from '@/lib/europcar/validate';
+import { normalizeDriverDocument, buildCieloCustomer } from '@/lib/europcar/driverDocument';
 
 export const dynamic = 'force-dynamic';
 
@@ -289,13 +290,17 @@ export async function POST(request: Request) {
       // (declarado fora do try para ser visível no catch — auto-void em caso de falha XRS)
 
       if (paymentData.method === 'PIX') {
+         const cieloPixCustomer = buildCieloCustomer(customerData, 'PIX');
+         if (cieloPixCustomer.error) {
+             return NextResponse.json({ error: cieloPixCustomer.error }, { status: 400 });
+         }
          const pixPayload = {
              "MerchantOrderId": merchantOrderId,
              // Campos de identificação do lojista — obrigatórios para 3DS 2.2 (Erros 605/606/607)
              ...(establishmentCode && { "EstablishmentCode": establishmentCode }),
              ...(merchantName      && { "MerchantName":      merchantName }),
              "MerchantCategoryCode": mcc,
-             "Customer": { "Name": customerData.nome + " " + customerData.sobrenome, "Identity": customerData.cpf },
+             "Customer": cieloPixCustomer.customer,
              "Payment": { "Type": "Pix", "Amount": paymentData.amountInCents }
          };
 
@@ -452,13 +457,14 @@ export async function POST(request: Request) {
              console.warn(`[Cielo] Cartão ${cardMasked} | SEM 3DS — processando sem Liability Shift`);
          }
 
+         const cieloCreditCustomer = buildCieloCustomer(customerData, 'CREDIT');
          const cieloPayload = {
              "MerchantOrderId": merchantOrderId,
              // Campos de identificação do lojista — obrigatórios para 3DS 2.2 (Erros 605/606/607)
              ...(establishmentCode && { "EstablishmentCode": establishmentCode }),
              ...(merchantName      && { "MerchantName":      merchantName }),
              "MerchantCategoryCode": mcc,
-             "Customer": { "Name": customerData.nome + " " + customerData.sobrenome, "Identity": customerData.cpf.replace(/\D/g, '') },
+             "Customer": cieloCreditCustomer.customer,
              "Payment": cieloPaymentNode
          };
 
@@ -849,8 +855,14 @@ export async function POST(request: Request) {
             const dLastName = customerData.sobrenome.trim();
             const dEmail = customerData.email.trim();
             const dPhone = customerData.telefone || '';
-            const dCpf = customerData.cpf.replace(/\D/g, '').slice(0, 11);
-            const dCountry = customerData.paisEmissao || bookingData?.country || 'BR';
+            const driverDoc = normalizeDriverDocument(customerData);
+            const dCountry = customerData.paisEmissao || bookingData?.driverCountry || bookingData?.country || 'BR';
+            const legalIdListXml = driverDoc.xrsDocNumber
+              ? `
+        <legalIdList>
+          <legalId idTy="P" docNumber="${escapeXml(driverDoc.xrsDocNumber)}" country="${escapeXml(dCountry)}"/>
+        </legalIdList>`
+              : '';
 
             // Build licenseList XML if CNH data is available
             let licenseListXml = '';
@@ -885,10 +897,7 @@ export async function POST(request: Request) {
               <phone phoneNumber="${escapeXml(dPhone)}" phoneType="M"/>
             </phones>
           </address>
-        </addressList>
-        <legalIdList>
-          <legalId idTy="P" docNumber="${escapeXml(dCpf)}" country="${escapeXml(dCountry)}"/>
-        </legalIdList>${licenseListXml}
+        </addressList>${legalIdListXml}${licenseListXml}
       </driver>
     </serviceParameters>
   </serviceRequest>

@@ -45,7 +45,7 @@ export async function ensureGuestAccountAndWelcome(params: {
         email,
         password: hashedPassword,
         phone: cd.telefone || null,
-        cpf: cd.cpf?.replace(/\D/g, '').slice(0, 11) || null,
+        cpf: cd.documentType === 'PASSPORT' ? null : (cd.cpf?.replace(/\D/g, '').slice(0, 11) || null),
         role: 'USER',
         status: 'ACTIVE',
       },

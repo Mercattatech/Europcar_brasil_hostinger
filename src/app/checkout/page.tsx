@@ -10,6 +10,7 @@ import PaymentSplitBlocks from "@/components/checkout/PaymentSplitBlocks";
 import CheckoutSecurityPopup from "@/components/checkout/CheckoutSecurityPopup";
 import { safeTermsHref } from "@/lib/termsUrlPolicy";
 import { useEtoPaymentSplit } from "./usePaymentSplit";
+import { formatPhoneInput } from "@/lib/europcar/driverDocument";
 
 // Helper: detecta se um item representa correntes para neve
 const isSnowChainsItem = (item: any): boolean => {
@@ -51,7 +52,9 @@ export default function CheckoutPage() {
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
   const [telefone, setTelefone] = useState("");
+  const [documentType, setDocumentType] = useState<"CPF" | "PASSPORT">("CPF");
   const [cpf, setCpf] = useState("");
+  const [passport, setPassport] = useState("");
   const [loyaltyProgramId, setLoyaltyProgramId] = useState("");
   const [loyaltyProgramName, setLoyaltyProgramName] = useState("");
   const [loyaltyPrograms, setLoyaltyPrograms] = useState<any[]>([]);
@@ -103,23 +106,13 @@ export default function CheckoutPage() {
   }, []);
 
   // Mascaras e Validações
-  const maskPhone = (value: string) => {
-    let r = value.replace(/\D/g, "");
-    if (r.length > 13) r = r.substring(0, 13);
+  const maskPhone = (value: string) => formatPhoneInput(value);
 
-    // +55 (11) 99999-9999
-    if (r.length > 11) {
-      return `+${r.substring(0, 2)} (${r.substring(2, 4)}) ${r.substring(4, 9)}-${r.substring(9, 13)}`;
-    } else if (r.length > 7) {
-      return `+${r.substring(0, 2)} (${r.substring(2, 4)}) ${r.substring(4, 8)}-${r.substring(8, 12)}`;
-    } else if (r.length > 4) {
-      return `+${r.substring(0, 2)} (${r.substring(2, 4)}) ${r.substring(4)}`;
-    } else if (r.length > 2) {
-      return `+${r.substring(0, 2)} (${r.substring(2)}`;
-    } else if (r.length > 0) {
-      return `+${r}`;
+  const handleDocumentTypeChange = (nextType: "CPF" | "PASSPORT") => {
+    setDocumentType(nextType);
+    if (nextType === "PASSPORT" && paymentMethod === "PIX") {
+      setPaymentMethod(booking?.tariffType === "ETO" ? "CREDIT" : "BALCAO");
     }
-    return r;
   };
 
   const validateEmail = (email: string) => {
@@ -199,6 +192,7 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     // Cliente que chegou por um link de vendedor: token + dados do condutor pré-preenchidos
+    let linkHasCpf = false;
     const tk = sessionStorage.getItem("europcar_payment_link_token");
     if (tk) {
       setPaymentLinkToken(tk);
@@ -209,7 +203,14 @@ export default function CheckoutPage() {
           if (c.sobrenome) setSobrenome(c.sobrenome);
           if (c.email) setEmail(c.email);
           if (c.telefone) setTelefone(c.telefone);
-          if (c.cpf) setCpf(c.cpf);
+          if (c.cpf) {
+            setCpf(c.cpf);
+            linkHasCpf = true;
+          }
+          if (c.documentType === "PASSPORT" || (!c.cpf && c.passport)) {
+            setDocumentType("PASSPORT");
+            if (c.passport) setPassport(c.passport);
+          }
           if (c.flightNumber) setFlightNumber(c.flightNumber);
           if (c.loyaltyProgramId) setLoyaltyProgramId(c.loyaltyProgramId);
           if (c.loyaltyProgramName) setLoyaltyProgramName(c.loyaltyProgramName);
@@ -229,6 +230,9 @@ export default function CheckoutPage() {
         try { sessionStorage.setItem("europcar_booking", JSON.stringify(parsed)); } catch {}
       }
       setBooking(parsed);
+      if (!linkHasCpf && parsed.driverCountry && parsed.driverCountry.toUpperCase() !== "BR") {
+        setDocumentType("PASSPORT");
+      }
       if (parsed.pickupStationName) setPickupStationName(parsed.pickupStationName);
       if (parsed.returnStationName) setReturnStationName(parsed.returnStationName);
       if (parsed.pickupStationAddress) setPickupStationAddress(parsed.pickupStationAddress);
@@ -907,7 +911,15 @@ export default function CheckoutPage() {
         body: JSON.stringify({
           bookingData: booking,
           paymentLinkToken: paymentLinkToken || undefined,
-          customerData: { nome, sobrenome, email, telefone, cpf, ...buildOptionalTravelData(),
+          customerData: {
+            nome,
+            sobrenome,
+            email,
+            telefone,
+            documentType,
+            cpf: documentType === "CPF" ? cpf : "",
+            passport: documentType === "PASSPORT" ? passport : "",
+            ...buildOptionalTravelData(),
             ...(pidAcknowledged ? { pidAcknowledged: true, pidAcknowledgedAt: new Date().toISOString() } : {}),
           },
           paymentData: {
@@ -1045,7 +1057,9 @@ export default function CheckoutPage() {
                     name: customerName,
                     email,
                     phone: telefone,
-                    cpf,
+                    cpf: documentType === "CPF" ? cpf : "",
+                    passport: documentType === "PASSPORT" ? passport : "",
+                    documentType,
                   },
                   attemptError: errorMsg,
                   lastAttemptAt: new Date().toISOString(),
@@ -1083,7 +1097,9 @@ export default function CheckoutPage() {
                   name: customerName,
                   email,
                   phone: telefone,
-                  cpf,
+                  cpf: documentType === "CPF" ? cpf : "",
+                  passport: documentType === "PASSPORT" ? passport : "",
+                  documentType,
                 },
                 attemptError: "Falha de conexão / timeout ao processar reserva",
                 lastAttemptAt: new Date().toISOString(),
@@ -1122,7 +1138,16 @@ export default function CheckoutPage() {
         body: JSON.stringify({
           bookingData: booking,
           amountInCents,
-          customerData: { nome, sobrenome, email, telefone, cpf, ...buildOptionalTravelData() },
+          customerData: {
+            nome,
+            sobrenome,
+            email,
+            telefone,
+            documentType,
+            cpf: documentType === "CPF" ? cpf : "",
+            passport: documentType === "PASSPORT" ? passport : "",
+            ...buildOptionalTravelData(),
+          },
         }),
       });
       const json = await res.json();
@@ -1144,6 +1169,16 @@ export default function CheckoutPage() {
       return;
     }
     setEmailError("");
+
+    if (documentType === "PASSPORT" && passport.trim().length < 4) {
+      alert("Por favor, informe um número de passaporte válido.");
+      return;
+    }
+    if (documentType === "PASSPORT" && paymentMethod === "PIX") {
+      alert("O pagamento via PIX está disponível apenas para portadores de CPF. Utilize Cartão de Crédito.");
+      setPaymentMethod(booking?.tariffType === "ETO" ? "CREDIT" : "BALCAO");
+      return;
+    }
 
     // 🇮🇹 Alerta PID+CNH para reservas na Itália — exige confirmação antes de prosseguir
     const isItalyReservation = (booking?.stationCountry || '').toUpperCase() === 'IT';
@@ -1771,12 +1806,53 @@ export default function CheckoutPage() {
                     value={telefone}
                     onChange={e => setTelefone(maskPhone(e.target.value))}
                     className="w-full border rounded p-3 outline-none focus:border-[#008d36]"
-                    placeholder="+55 (11) 99999-9999"
+                    placeholder={documentType === "PASSPORT" ? "+1 415 555 0199" : "+55 (11) 99999-9999"}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">CPF</label>
-                  <input required value={cpf} onChange={e => setCpf(e.target.value)} className="w-full border rounded p-3 outline-none focus:border-[#008d36]" placeholder="000.000.000-00" />
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-bold text-gray-700">
+                      {documentType === "CPF" ? "CPF" : "Passaporte (Estrangeiro)"}
+                    </label>
+                    <div className="inline-flex rounded border border-gray-200 bg-gray-50 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => handleDocumentTypeChange("CPF")}
+                        className={`px-2 py-0.5 rounded font-bold transition-colors ${documentType === "CPF" ? "bg-[#008d36] text-white" : "text-gray-600 hover:text-gray-900"}`}
+                      >
+                        CPF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDocumentTypeChange("PASSPORT")}
+                        className={`px-2 py-0.5 rounded font-bold transition-colors ${documentType === "PASSPORT" ? "bg-[#008d36] text-white" : "text-gray-600 hover:text-gray-900"}`}
+                      >
+                        Passaporte
+                      </button>
+                    </div>
+                  </div>
+                  {documentType === "CPF" ? (
+                    <input
+                      required
+                      value={cpf}
+                      onChange={e => setCpf(e.target.value)}
+                      className="w-full border rounded p-3 outline-none focus:border-[#008d36]"
+                      placeholder="000.000.000-00"
+                    />
+                  ) : (
+                    <>
+                      <input
+                        required
+                        value={passport}
+                        onChange={e => setPassport(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 20))}
+                        className="w-full border rounded p-3 outline-none focus:border-[#008d36] uppercase"
+                        placeholder="Ex: AB123456"
+                      />
+                      <span className="block text-[10px] text-gray-500 mt-1">
+                        Sem CPF? Informe o passaporte (pagamento via Cartão de Crédito).
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1839,14 +1915,26 @@ export default function CheckoutPage() {
                 {/* PIX e Cartão de Crédito — somente quando for ETO (Pagar Agora) */}
                 {tariffType === 'ETO' && (
                   <>
-                <label className={`block border-2 rounded-lg p-5 cursor-pointer flex items-center gap-4 transition-colors ${paymentMethod === "PIX" ? "border-[#008d36] bg-green-50" : "border-gray-200 hover:border-gray-300"}`}>
-                  <input type="radio" checked={paymentMethod === "PIX"} onChange={() => setPaymentMethod("PIX")} className="w-5 h-5 accent-[#008d36]" />
+                <label className={`block border-2 rounded-lg p-5 flex items-center gap-4 transition-colors ${documentType === "PASSPORT" ? "opacity-55 cursor-not-allowed bg-gray-50 border-gray-200" : paymentMethod === "PIX" ? "cursor-pointer border-[#008d36] bg-green-50" : "cursor-pointer border-gray-200 hover:border-gray-300"}`}>
+                  <input
+                    type="radio"
+                    disabled={documentType === "PASSPORT"}
+                    checked={documentType !== "PASSPORT" && paymentMethod === "PIX"}
+                    onChange={() => {
+                      if (documentType !== "PASSPORT") setPaymentMethod("PIX");
+                    }}
+                    className="w-5 h-5 accent-[#008d36]"
+                  />
                   <div>
                     <span className="font-bold text-gray-900 flex items-center gap-2">
                       Pagar Online via PIX
                       <span className="bg-[#1b75bb] text-white text-[10px] px-2 py-0.5 rounded font-bold">RÁPIDO</span>
                     </span>
-                    <span className="text-xs text-gray-500">Aprovação imediata.</span>
+                    <span className="text-xs text-gray-500">
+                      {documentType === "PASSPORT"
+                        ? "PIX disponível apenas para portadores de CPF. Para passaporte, utilize Cartão de Crédito."
+                        : "Aprovação imediata."}
+                    </span>
                   </div>
                 </label>
 

@@ -25,6 +25,7 @@ import {
 import { computeReservationMetrics } from '../src/lib/europcar/reservationMetrics.ts';
 import { calcCommission, isAdminRole, isSellerRole, isSellerOnlyRole, normalizeUserRole } from '../src/lib/sellerCommission.ts';
 import { buildCreateVoucherXml, buildReservationPaymentAttrs } from '../src/lib/europcar/paymentMapping.ts';
+import { normalizeDriverDocument, buildCieloCustomer, formatPhoneInput } from '../src/lib/europcar/driverDocument.ts';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -954,5 +955,50 @@ test('Ajustes visuais das 4 fotos (1209545383): remoção de blocos duplicados, 
     { carCategory: 'SGAR' },
   );
   assert.equal(resolved, 'Alfa Romeo Giulia / Volkswagen Passat Automático ou similar');
+});
+
+test('driverDocument: normaliza CPF e Passaporte estrangeiro com segurança', () => {
+  const docCpf = normalizeDriverDocument({ documentType: 'CPF', cpf: '123.456.789-01' });
+  assert.equal(docCpf.documentType, 'CPF');
+  assert.equal(docCpf.cpfDigits, '12345678901');
+  assert.equal(docCpf.xrsDocNumber, '12345678901');
+  assert.equal(docCpf.passportCode, '');
+
+  const docPassport = normalizeDriverDocument({ documentType: 'PASSPORT', passport: 'ab-123456', cpf: '99999999999' });
+  assert.equal(docPassport.documentType, 'PASSPORT');
+  assert.equal(docPassport.passportCode, 'AB123456');
+  assert.equal(docPassport.xrsDocNumber, 'AB123456');
+  assert.equal(docPassport.cpfDigits, '');
+
+  const docInferred = normalizeDriverDocument({ cpf: '', passport: 'pt998877' });
+  assert.equal(docInferred.documentType, 'PASSPORT');
+  assert.equal(docInferred.xrsDocNumber, 'PT998877');
+
+  const docEmpty = normalizeDriverDocument({});
+  assert.equal(docEmpty.xrsDocNumber, '');
+});
+
+test('buildCieloCustomer: Cartão aceita passaporte sem Identity e PIX exige CPF válido', () => {
+  const creditBr = buildCieloCustomer({ nome: 'Maria', sobrenome: 'Silva', documentType: 'CPF', cpf: '123.456.789-01' }, 'CREDIT');
+  assert.deepEqual(creditBr.customer, { Name: 'Maria Silva', Identity: '12345678901' });
+
+  const creditIntl = buildCieloCustomer({ nome: 'John', sobrenome: 'Doe', documentType: 'PASSPORT', passport: 'US998877' }, 'CREDIT');
+  assert.deepEqual(creditIntl.customer, { Name: 'John Doe' });
+  assert.equal('Identity' in (creditIntl.customer || {}), false);
+
+  const creditNoCpf = buildCieloCustomer({ nome: 'Jane', sobrenome: 'Doe' }, 'CREDIT');
+  assert.deepEqual(creditNoCpf.customer, { Name: 'Jane Doe' });
+
+  const pixBr = buildCieloCustomer({ nome: 'Maria', sobrenome: 'Silva', documentType: 'CPF', cpf: '123.456.789-01' }, 'PIX');
+  assert.deepEqual(pixBr.customer, { Name: 'Maria Silva', Identity: '123.456.789-01' });
+
+  const pixIntl = buildCieloCustomer({ nome: 'John', sobrenome: 'Doe', documentType: 'PASSPORT', passport: 'US998877' }, 'PIX');
+  assert.ok(pixIntl.error && pixIntl.error.includes('CPF'));
+});
+
+test('formatPhoneInput: mantém máscara brasileira e aceita números internacionais', () => {
+  assert.equal(formatPhoneInput('5511999998888'), '+55 (11) 99999-8888');
+  assert.equal(formatPhoneInput('+351 912345678'), '+351 912345678');
+  assert.equal(formatPhoneInput('+49 151 23456789'), '+49 151 23456789');
 });
 
