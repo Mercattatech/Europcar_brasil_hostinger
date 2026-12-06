@@ -20,6 +20,8 @@ export async function middleware(request: NextRequest) {
    }
 
    const { pathname } = request.nextUrl;
+   const requestHeaders = new Headers(request.headers);
+   requestHeaders.set('x-europcar-pathname', pathname);
 
    // Ignorar rotas que não devem ser redirecionadas
    if (
@@ -30,7 +32,7 @@ export async function middleware(request: NextRequest) {
       pathname.startsWith('/favicon') ||
       pathname.includes('.')
    ) {
-      return NextResponse.next();
+      return NextResponse.next({ request: { headers: requestHeaders } });
    }
 
    try {
@@ -69,7 +71,7 @@ export async function middleware(request: NextRequest) {
    const utmCampaign = request.nextUrl.searchParams.get('utm_campaign');
    const utmContent = request.nextUrl.searchParams.get('utm_content');
 
-   const response = addSecurityHeaders(NextResponse.next());
+   const response = addSecurityHeaders(NextResponse.next({ request: { headers: requestHeaders } }));
 
    if (refCode) {
       // Salvar cookie com o código de referral (30 dias)
@@ -157,6 +159,6 @@ export const config = {
        * - favicon.ico (favicon)
        * - Files with extensions (static assets)
        */
-      '/((?!api|painel|_next/static|_next/image|favicon.ico).*)',
+      '/((?!api|_next/static|_next/image|favicon.ico).*)',
    ],
 };

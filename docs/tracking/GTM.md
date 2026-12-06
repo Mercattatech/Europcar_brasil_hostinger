@@ -93,3 +93,27 @@
 - **Ação:** **Remover / Pausar no GTM Browser (Substituída 100% por Server-Side)**
 - **Motivo Técnico:** Abandono após 30 minutos de inatividade acontece com o usuário já fora do site ou com aba fechada — é tecnicamente impossível disparar via GTM Client-Side com precisão. O backend já dispara `CheckoutAbandoned` via `markAbandonedJourneys(30)` + `/api/cron/process-tracking` diretamente para Meta CAPI e GA4 MP.
 - **Procedimento de Teste:** Executar `/api/cron/process-tracking` com jornada de checkout inativa > 30 min e verificar envio CAPI `CheckoutAbandoned`.
+
+---
+
+## 4. Verificação Google Search Console (`TAG_MANAGER` vs DNS)
+
+### Causa Raiz do Erro HTTP 400 (`The necessary verification token could not be found on your site`)
+- A verificação do Google Search Console pelo método **`TAG_MANAGER`** realiza uma requisição HTTP estática à página inicial (`https://europcar.com.br/` / `https://www.europcar.com.br/`) e inspeciona o **HTML inicial entregue pelo servidor (SSR)** buscando:
+  1. O snippet JavaScript oficial do contêiner (`GTM-WBGKGQJ6`) dentro de `<head>`;
+  2. O bloco `<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-WBGKGQJ6" ...></iframe></noscript>` **imediatamente após a abertura do `<body>`**.
+- Antes da correção, `src/app/layout.tsx` não renderizava o GTM em SSR; o GTM era carregado apenas após a hidratação React no cliente via `useEffect` + `fetch('/api/tags')` em `src/components/GoogleTags.tsx`, resultando em **0 ocorrências de `GTM-WBGKGQJ6` no HTML inicial**.
+
+### Correção Aplicada (Compatível com Anti-Skimmer e LGPD)
+1. **`src/middleware.ts`:** propaga `x-europcar-pathname` no header da requisição interna.
+2. **`src/lib/tracking/config.ts` (`shouldInjectSsrGtm`):** regra *fail-closed* que habilita SSR apenas em páginas públicas elegíveis e bloqueia `/checkout`, `/pagar`, `/pix-retry`, `/painel` e `/api`.
+3. **`src/app/layout.tsx`:** emite em SSR (somente nas páginas públicas):
+   - No `<head>`: `gtag('consent', 'default', ...)` restritivo (Consent Mode v2) seguido imediatamente pelo snippet oficial `GTM-WBGKGQJ6` (`data-gtm-id="GTM-WBGKGQJ6"`).
+   - Imediatamente após `<body ...>`: o bloco `<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-WBGKGQJ6" ...></iframe></noscript>` sem nenhum elemento intermediário.
+4. **`src/components/GoogleTags.tsx`:** detecta `script[data-gtm-id]` e `window.google_tag_manager[gtmId]` antes de injetar qualquer script, garantindo **zero duplicidade** mesmo mantendo compatibilidade com `/painel/tags`.
+5. **Domínios com e sem `www`:** tanto `https://europcar.com.br/` quanto `https://www.europcar.com.br/` respondem diretamente com `HTTP/2 200` passando pelo mesmo `middleware.ts` e `RootLayout` — ambos entregam exatamente o mesmo HTML com `GTM-WBGKGQJ6`.
+
+### Recomendação Operacional (Search Console & DNS)
+- **Propriedade Prefixo de URL (`https://europcar.com.br/` ou `https://www.europcar.com.br/`):** passa a ser verificável diretamente via **`TAG_MANAGER`** após o deploy desta branch em produção.
+- **Propriedade de Domínio (`sc-domain:europcar.com.br`):** o Google Search Console **não aceita** método `TAG_MANAGER` para propriedades de domínio (exige obrigatoriamente registro **TXT no DNS**). Adicionalmente, caso o Search Console ainda retorne restrição de usuário ou proxy/CDN cache em `TAG_MANAGER`, o **TXT no DNS** é a alternativa definitiva e recomendada pela documentação oficial do Google por cobrir simultaneamente `europcar.com.br`, `www.europcar.com.br` e todos os subdomínios, independente de cache ou scripts.
+
