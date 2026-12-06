@@ -1,3 +1,5 @@
+export const OFFICIAL_GTM_CONTAINER_ID = 'GTM-WBGKGQJ6';
+export const GTM_CONTAINER_ID_RE = /^GTM-[A-Z0-9]{5,12}$/;
 export const OFFICIAL_META_PIXEL_ID = '2293361004832895';
 export const SECONDARY_META_PIXEL_ID = '780092648130905';
 export const DEFAULT_META_GRAPH_API_VERSION = 'v22.0';
@@ -67,4 +69,31 @@ export function getSanitizedTrackingConfigStatus() {
 export function isProtectedCheckoutRoute(pathname?: string | null): boolean {
   if (!pathname) return false;
   return PROTECTED_CHECKOUT_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+export function getOfficialGtmContainerId(): string {
+  const raw = (
+    process.env.NEXT_PUBLIC_GTM_ID ||
+    process.env.GTM_CONTAINER_ID ||
+    OFFICIAL_GTM_CONTAINER_ID
+  ).trim();
+  return GTM_CONTAINER_ID_RE.test(raw) ? raw : OFFICIAL_GTM_CONTAINER_ID;
+}
+
+/**
+ * Decide em SSR se o snippet oficial do GTM (<script> + <noscript>) pode ser emitido
+ * no HTML inicial. Fail-closed: exige pathname explícito e válido, bloqueia rotas de
+ * pagamento/checkout (/checkout, /pagar, /pix-retry), painel admin (/painel) e APIs.
+ */
+export function shouldInjectSsrGtm(
+  pathname: string | null | undefined,
+  gtmId?: string | null
+): boolean {
+  if (!pathname || typeof pathname !== 'string') return false;
+  const resolvedId = (gtmId ?? getOfficialGtmContainerId()).trim();
+  if (!GTM_CONTAINER_ID_RE.test(resolvedId)) return false;
+  if (isProtectedCheckoutRoute(pathname) || pathname.startsWith('/api')) {
+    return false;
+  }
+  return true;
 }

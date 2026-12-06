@@ -9,8 +9,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  getOfficialGtmContainerId,
   isProtectedCheckoutRoute,
+  OFFICIAL_GTM_CONTAINER_ID,
   OFFICIAL_META_PIXEL_ID,
+  shouldInjectSsrGtm,
 } from '../src/lib/tracking/config.ts';
 import {
   canDispatchForDestination,
@@ -554,4 +557,29 @@ test('Meta CAPI SHA-256 hashing, unhashed _fbp/_fbc, sanitização de PII e pres
   const merged = mergeAttributionPayload({ firstTouch: t1, lastTouch: t1 }, t2Direct);
   assert.equal(merged.firstTouch.utm_source, 'google');
   assert.equal(merged.lastTouch.utm_source, 'google'); // tráfego direto não sobrescreveu campanha
+});
+
+test('24. Verificação Search Console via GTM SSR: presente em páginas públicas, <noscript> após <body> e bloqueado no checkout/painel', () => {
+  assert.equal(getOfficialGtmContainerId(), OFFICIAL_GTM_CONTAINER_ID);
+  assert.equal(shouldInjectSsrGtm('/'), true);
+  assert.equal(shouldInjectSsrGtm('/frota'), true);
+  assert.equal(shouldInjectSsrGtm('/obrigado'), true);
+  assert.equal(shouldInjectSsrGtm('/checkout'), false);
+  assert.equal(shouldInjectSsrGtm('/pagar/token123'), false);
+  assert.equal(shouldInjectSsrGtm('/pix-retry/ORD123'), false);
+  assert.equal(shouldInjectSsrGtm('/painel/tags'), false);
+  assert.equal(shouldInjectSsrGtm('/api/reservas'), false);
+  assert.equal(shouldInjectSsrGtm(''), false);
+  assert.equal(shouldInjectSsrGtm('/', 'INVALID_ID'), false);
+
+  const layoutSrc = fs.readFileSync(new URL('../src/app/layout.tsx', import.meta.url), 'utf8');
+  assert.ok(layoutSrc.includes('data-europcar-consent-default="true"'));
+  assert.ok(layoutSrc.includes('data-gtm-id={gtmId}'));
+  const bodyIdx = layoutSrc.indexOf('<body');
+  const noscriptIdx = layoutSrc.indexOf('<noscript>');
+  const authIdx = layoutSrc.indexOf('<AuthProvider>');
+  assert.ok(bodyIdx > -1 && noscriptIdx > bodyIdx && noscriptIdx < authIdx, '<noscript> deve ficar imediatamente após <body>');
+
+  const googleTagsSrc = fs.readFileSync(new URL('../src/components/GoogleTags.tsx', import.meta.url), 'utf8');
+  assert.ok(googleTagsSrc.includes('data-gtm-id="${gtmId}"'), 'GoogleTags deve deduplicar GTM SSR');
 });

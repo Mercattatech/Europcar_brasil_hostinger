@@ -62,13 +62,17 @@ export default function GoogleTags() {
             const res = await fetch("/api/tags", { cache: "no-store" });
             const data = await res.json();
 
-            // Google Analytics (GA4) — validação estrita por regex (impede injeção JS)
+            // Google Analytics (GA4) — validação estrita por regex e deduplicação
             const gaId = String(data.google_analytics_id || "").trim();
-            if (GA_ID_RE.test(gaId)) {
+            const gaAlreadyLoaded = Boolean(
+               gaId && document.querySelector(`script[data-ga-id="${gaId}"]`)
+            );
+            if (GA_ID_RE.test(gaId) && !gaAlreadyLoaded) {
                const gaScript = document.createElement("script");
                gaScript.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`;
                gaScript.async = true;
                gaScript.setAttribute("data-europcar-tag", "true");
+               gaScript.setAttribute("data-ga-id", gaId);
                document.head.appendChild(gaScript);
 
                const gaConfig = document.createElement("script");
@@ -77,11 +81,17 @@ export default function GoogleTags() {
                document.head.appendChild(gaConfig);
             }
 
-            // Google Tag Manager (GTM) — validação estrita por regex
+            // Google Tag Manager (GTM) — validação estrita por regex e zero duplicidade com o snippet SSR
             const gtmId = String(data.google_tag_manager_id || "").trim();
-            if (GTM_ID_RE.test(gtmId)) {
+            const gtmAlreadyLoaded = Boolean(
+               gtmId &&
+               (document.querySelector(`script[data-gtm-id="${gtmId}"]`) ||
+                (window as any).google_tag_manager?.[gtmId])
+            );
+            if (GTM_ID_RE.test(gtmId) && !gtmAlreadyLoaded) {
                const gtmScript = document.createElement("script");
                gtmScript.setAttribute("data-europcar-tag", "true");
+               gtmScript.setAttribute("data-gtm-id", gtmId);
                gtmScript.textContent = `(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer','${gtmId}');`;
                document.head.appendChild(gtmScript);
             }
