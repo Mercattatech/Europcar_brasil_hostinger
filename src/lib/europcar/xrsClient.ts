@@ -26,6 +26,57 @@ export interface DynamicXRSContractConfig {
   exoIata: string;
 }
 
+export const XRS_CONTRACTS_BLOCK_KEY = 'XRS_CONTRACTS_CONFIG';
+
+let xrsColumnsEnsured = false;
+let xrsColumnsPromise: Promise<void> | null = null;
+
+/**
+ * Garante de forma idempotente que todas as colunas de contrato da tabela XRSConfig existam.
+ * Evita falhas silenciosas em produção caso o Prisma Schema tenha evoluído antes da migration.
+ */
+export async function ensureXrsConfigColumns(): Promise<void> {
+  if (xrsColumnsEnsured) return;
+  if (xrsColumnsPromise) return xrsColumnsPromise;
+
+  xrsColumnsPromise = (async () => {
+    const ddlStatements = [
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "poaCid" TEXT DEFAULT '57269673'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "poaIata" TEXT DEFAULT '02170722'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "etoZeroExcessCid" TEXT DEFAULT '56935495'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "etoZeroExcessBa" TEXT DEFAULT '73804373'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "etoExcessCid" TEXT DEFAULT '56935466'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "etoExcessBa" TEXT DEFAULT '73675595'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "exoCid" TEXT DEFAULT '57269673'`,
+      `ALTER TABLE "XRSConfig" ADD COLUMN IF NOT EXISTS "exoIata" TEXT DEFAULT '02170722'`,
+    ];
+    for (const sql of ddlStatements) {
+      await prisma.$executeRawUnsafe(sql);
+    }
+    xrsColumnsEnsured = true;
+  })()
+    .catch((err: any) => {
+      console.warn('[XRSConfig] Aviso ao garantir colunas:', err?.message);
+    })
+    .finally(() => {
+      xrsColumnsPromise = null;
+    });
+
+  return xrsColumnsPromise;
+}
+
+export async function readXrsContractsFromContentBlock(): Promise<Partial<DynamicXRSContractConfig> | null> {
+  try {
+    const cb = await prisma.contentBlock.findUnique({ where: { key: XRS_CONTRACTS_BLOCK_KEY } });
+    if (!cb?.value_ptBR) return null;
+    const parsed = JSON.parse(cb.value_ptBR);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as Partial<DynamicXRSContractConfig>;
+  } catch {
+    return null;
+  }
+}
+
 export async function getDynamicXRSContractConfig(): Promise<DynamicXRSContractConfig> {
   const defaults: DynamicXRSContractConfig = {
     poaCid: DEFAULT_POA_CID,
@@ -38,31 +89,33 @@ export async function getDynamicXRSContractConfig(): Promise<DynamicXRSContractC
     exoIata: '02170722',
   };
 
-  try {
-    let cbIata: string | undefined;
-    try {
-      const cb = await prisma.contentBlock.findUnique({ where: { key: 'XRS_POA_IATA' } });
-      if (cb?.value_ptBR) cbIata = cb.value_ptBR.trim();
-    } catch {}
+  await ensureXrsConfigColumns();
 
-    const dbConfig = await prisma.xRSConfig.findFirst() as any;
-    if (!dbConfig) {
-      if (cbIata) return { ...defaults, poaIata: cbIata };
-      return defaults;
-    }
-    return {
-      poaCid: dbConfig.poaCid || defaults.poaCid,
-      poaIata: cbIata || dbConfig.poaIata || defaults.poaIata,
-      etoZeroExcessCid: dbConfig.etoZeroExcessCid || defaults.etoZeroExcessCid,
-      etoZeroExcessBa: dbConfig.etoZeroExcessBa || defaults.etoZeroExcessBa,
-      etoExcessCid: dbConfig.etoExcessCid || defaults.etoExcessCid,
-      etoExcessBa: dbConfig.etoExcessBa || defaults.etoExcessBa,
-      exoCid: dbConfig.exoCid || defaults.exoCid,
-      exoIata: dbConfig.exoIata || defaults.exoIata,
-    };
+  let cbIata: string | undefined;
+  try {
+    const cb = await prisma.contentBlock.findUnique({ where: { key: 'XRS_POA_IATA' } });
+    if (cb?.value_ptBR) cbIata = cb.value_ptBR.trim();
+  } catch {}
+
+  const cbContracts = await readXrsContractsFromContentBlock();
+
+  let dbConfig: any = null;
+  try {
+    dbConfig = await prisma.xRSConfig.findFirst();
   } catch {
-    return defaults;
+    dbConfig = null;
   }
+
+  return {
+    poaCid: dbConfig?.poaCid || cbContracts?.poaCid || defaults.poaCid,
+    poaIata: dbConfig?.poaIata || cbContracts?.poaIata || cbIata || defaults.poaIata,
+    etoZeroExcessCid: dbConfig?.etoZeroExcessCid || cbContracts?.etoZeroExcessCid || defaults.etoZeroExcessCid,
+    etoZeroExcessBa: dbConfig?.etoZeroExcessBa || cbContracts?.etoZeroExcessBa || defaults.etoZeroExcessBa,
+    etoExcessCid: dbConfig?.etoExcessCid || cbContracts?.etoExcessCid || defaults.etoExcessCid,
+    etoExcessBa: dbConfig?.etoExcessBa || cbContracts?.etoExcessBa || defaults.etoExcessBa,
+    exoCid: dbConfig?.exoCid || cbContracts?.exoCid || defaults.exoCid,
+    exoIata: dbConfig?.exoIata || cbContracts?.exoIata || defaults.exoIata,
+  };
 }
 
 export async function getXRSCredentials(): Promise<{ callerCode: string; password: string; endpointUrl: string }> {

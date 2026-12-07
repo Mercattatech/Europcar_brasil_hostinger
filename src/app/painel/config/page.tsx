@@ -34,13 +34,13 @@ export default function PainelConfig() {
 
   const showToast = (msg: string, t: "success" | "error" = "success") => {
     setToast({ message: msg, type: t });
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), t === "error" ? 5000 : 3000);
   };
 
   useEffect(() => {
     Promise.all([
-      fetch("/api/admin/config/cielo").then(res => res.json()).catch(() => ({})),
-      fetch("/api/admin/config/xrs").then(res => res.json()).catch(() => ({}))
+      fetch("/api/admin/config/cielo", { cache: "no-store" }).then(res => res.json()).catch(() => ({})),
+      fetch("/api/admin/config/xrs", { cache: "no-store" }).then(res => res.json()).catch(() => ({}))
     ]).then(([cieloData, xrsData]) => {
       if (cieloData.merchantId) setMerchantId(cieloData.merchantId);
       if (cieloData.merchantKey) setMerchantKey(cieloData.merchantKey);
@@ -114,8 +114,23 @@ export default function PainelConfig() {
           exoIata,
         })
       });
-      if (res.ok) showToast("Contratos Europcar (XRS) salvos com sucesso!");
-      else showToast("Erro ao salvar contratos XRS", "error");
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const saved = data?.config;
+        if (saved) {
+          if (saved.poaCid) setPoaCid(saved.poaCid);
+          if (saved.poaIata) setPoaIata(saved.poaIata);
+          if (saved.etoZeroExcessCid) setEtoZeroExcessCid(saved.etoZeroExcessCid);
+          if (saved.etoZeroExcessBa) setEtoZeroExcessBa(saved.etoZeroExcessBa);
+          if (saved.etoExcessCid) setEtoExcessCid(saved.etoExcessCid);
+          if (saved.etoExcessBa) setEtoExcessBa(saved.etoExcessBa);
+          if (saved.exoCid) setExoCid(saved.exoCid);
+          if (saved.exoIata) setExoIata(saved.exoIata);
+        }
+        showToast("Contratos Europcar (XRS) salvos com sucesso!");
+      } else {
+        showToast(data?.error || "Erro ao salvar contratos XRS", "error");
+      }
     } catch {
       showToast("Erro de conexão ao salvar XRS", "error");
     } finally {
