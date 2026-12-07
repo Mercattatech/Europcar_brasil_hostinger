@@ -173,9 +173,28 @@ export default function PaymentSplitBlocks({
   const effectiveOnlineTitle = cfg.online.title || onlineTitle || "Pagar on-line";
   const effectiveCounterTitle = cfg.counter.title || "A pagar no balcão";
   const effectiveTotalTitle = cfg.total.title || "Valor total";
+  const activeCoupon = split.coupon && split.coupon.discountBRL > 0 ? split.coupon : null;
 
   return (
     <div className="space-y-3.5" data-testid="payment-split-blocks">
+      {activeCoupon && (
+        <div
+          className="bg-emerald-50 border border-emerald-300 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs"
+          data-testid="split-coupon-banner"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-black text-emerald-900">
+              🎉 Benefício ativo — Cupom {activeCoupon.code}
+            </p>
+            <p className="text-[11px] text-emerald-800 font-medium leading-snug">
+              Desconto de {activeCoupon.appliedPercent}% aplicado sobre o Base Rate (tarifa de locação).
+            </p>
+          </div>
+          <span className="text-xs font-black text-[#008d36] bg-white border border-emerald-200 rounded-lg px-2 py-1 shrink-0 whitespace-nowrap">
+            -{formatBRL(activeCoupon.discountBRL)}
+          </span>
+        </div>
+      )}
       {cfg.online.enabled && !split.online && (
         <div className="bg-white border-2 border-emerald-500/30 rounded-xl p-4 shadow-2xs" id="split-online-block">
           <div className="flex items-start justify-between gap-2">
@@ -201,6 +220,11 @@ export default function PaymentSplitBlocks({
               <span className="text-xs font-black uppercase tracking-wider text-emerald-950">{effectiveOnlineTitle}</span>
             </div>
             <div className="text-right">
+              {activeCoupon && activeCoupon.originalOnlineBRL > split.online.subtotalBRL && cfg.online.showSubtotalBRL && (
+                <span className="text-[11px] font-semibold text-gray-400 line-through whitespace-nowrap block">
+                  De {formatBRL(activeCoupon.originalOnlineBRL)}
+                </span>
+              )}
               {cfg.online.showSubtotalBRL && (
                 <span className="text-base sm:text-lg font-black text-gray-900 whitespace-nowrap block">
                   {formatBRL(split.online.subtotalBRL)}
@@ -214,6 +238,14 @@ export default function PaymentSplitBlocks({
             </div>
           </div>
           {!hideOnlineDetail && <BlockContent block={split.online} side="online" />}
+          {!hideOnlineDetail && activeCoupon && (
+            <div className={`mt-2 pt-2 border-t border-emerald-100 flex items-center justify-between gap-2 ${textSize} text-[#008d36] font-bold`}>
+              <span className="truncate">
+                🏷️ Cupom {activeCoupon.code} ({activeCoupon.appliedPercent}% no Base Rate)
+              </span>
+              <span className="shrink-0 whitespace-nowrap">-{formatBRL(activeCoupon.discountBRL)}</span>
+            </div>
+          )}
           {cfg.online.showInstallmentsNotice && installments > 1 && (
             <div className="mt-2 bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1 flex items-center justify-between text-[11px]">
               <span className="text-emerald-800 font-medium">Parcelamento:</span>
@@ -263,12 +295,22 @@ export default function PaymentSplitBlocks({
               <span className="text-xs font-black uppercase tracking-wider text-amber-950">{effectiveTotalTitle}</span>
             </div>
             <div className="text-right">
+              {activeCoupon && activeCoupon.originalTotalBRL > split.totalBRL && cfg.total.showBRL && (
+                <span className="text-[11px] font-semibold text-amber-800/70 line-through whitespace-nowrap block">
+                  De {formatBRL(activeCoupon.originalTotalBRL)}
+                </span>
+              )}
               {cfg.total.showBRL && (
                 <span className="text-lg sm:text-xl font-black text-amber-950 whitespace-nowrap block">{formatBRL(split.totalBRL)}</span>
               )}
               {cfg.total.showLocal && showLocal && (
                 <span className="text-xs font-semibold text-amber-800 whitespace-nowrap block mt-0.5">
                   ({formatMoney(split.totalLocal, cur)})
+                </span>
+              )}
+              {activeCoupon && (
+                <span className="text-[10px] font-bold text-[#008d36] whitespace-nowrap block mt-0.5">
+                  Você economizou {formatBRL(activeCoupon.discountBRL)}
                 </span>
               )}
             </div>

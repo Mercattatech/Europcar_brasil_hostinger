@@ -79,6 +79,22 @@ export interface SplitBlock {
   mismatch: boolean;
 }
 
+export interface CouponSplitSummary {
+  code: string;
+  scope?: string;
+  appliedPercent: number;
+  discountBRL: number;
+  discountLocal: number;
+  originalOnlineBRL: number;
+  originalOnlineLocal: number;
+  originalTotalBRL: number;
+  originalTotalLocal: number;
+  baseRateNetBRL?: number;
+  effectiveMarkupAfter?: number;
+  discountLabel?: string;
+  isPremiumTariff?: boolean;
+}
+
 export interface PaymentSplit {
   version: 1;
   resNumber: string | null;
@@ -94,7 +110,7 @@ export interface PaymentSplit {
   online: SplitBlock | null;
   counter: SplitBlock | null;
   included: IncludedItem[];
-  /** Total (on-line com markup + balcão) */
+  /** Total (on-line com markup + balcão, já líquido de cupom se houver) */
   totalBRL: number;
   totalLocal: number;
   /** Total do XRS (sem markup) */
@@ -104,6 +120,8 @@ export interface PaymentSplit {
   totalRateEstimateLocal: number | null;
   /** true quando a soma dos dois lados (sem markup) bate com o totalRateEstimate */
   totalMatches: boolean;
+  /** Resumo do cupom aplicado exclusivamente sobre o Base Rate do bloco on-line */
+  coupon?: CouponSplitSummary | null;
   /** Mensagens de alerta (divergências / payerList ausente) */
   alerts: string[];
   /** Descrições do XRS sem tradução no mapa */
@@ -123,6 +141,18 @@ export interface PaymentSplitOptions {
   knownExtrasBRL?: number;
   /** Valor total em moeda local dos extras adicionados conhecidos */
   knownExtrasLocal?: number;
+  /** Cupom aplicado sobre o Base Rate (reduz exclusivamente o subtotal on-line sem nunca ficar abaixo do custo líquido XRS) */
+  coupon?: {
+    code: string;
+    scope?: string;
+    appliedPercent: number;
+    discountBRL: number;
+    discountLocal?: number;
+    baseRateNetBRL?: number;
+    effectiveMarkupAfter?: number;
+    discountLabel?: string;
+    isPremiumTariff?: boolean;
+  } | null;
   /** Logger (default: console). Use `null` para silenciar. */
   logger?: Pick<Console, 'warn'> | null;
 }
@@ -782,6 +812,48 @@ export function computePaymentSplit(reservationNode: any, options: PaymentSplitO
     online.subtotalLocal = applyMarkup(online.lines, targetOnlineLocal, 'priceLocal', effectiveFactorLocal, isExtraLine);
   }
 
+  let appliedCouponSummary: CouponSplitSummary | null = null;
+  if (online && options.coupon && Number(options.coupon.discountBRL) > 0) {
+    const originalOnlineBRL = online.subtotalBRL;
+    const originalOnlineLocal = online.subtotalLocal;
+    const originalTotalBRL = round2(originalOnlineBRL + (counter?.subtotalBRL ?? 0));
+    const originalTotalLocal = round2(originalOnlineLocal + (counter?.subtotalLocal ?? 0));
+
+    // Garante que o desconto do cupom deduzido do markup nunca deixe o valor on-line abaixo do custo líquido XRS
+    const maxDeductibleBRL = Math.max(0, round2(originalOnlineBRL - online.netSubtotalBRL));
+    const actualDiscountBRL = round2(Math.min(maxDeductibleBRL, Math.max(0, Number(options.coupon.discountBRL))));
+
+    const maxDeductibleLocal = Math.max(0, round2(originalOnlineLocal - online.netSubtotalLocal));
+    const rawLocalDiscount =
+      options.coupon.discountLocal && Number(options.coupon.discountLocal) > 0
+        ? Number(options.coupon.discountLocal)
+        : originalOnlineBRL > 0
+          ? round2(originalOnlineLocal * (actualDiscountBRL / originalOnlineBRL))
+          : 0;
+    const actualDiscountLocal = round2(Math.min(maxDeductibleLocal, Math.max(0, rawLocalDiscount)));
+
+    if (actualDiscountBRL > 0) {
+      online.subtotalBRL = round2(Math.max(online.netSubtotalBRL, originalOnlineBRL - actualDiscountBRL));
+      online.subtotalLocal = round2(Math.max(online.netSubtotalLocal, originalOnlineLocal - actualDiscountLocal));
+
+      appliedCouponSummary = {
+        code: String(options.coupon.code).toUpperCase(),
+        scope: options.coupon.scope || 'INTERNATIONAL',
+        appliedPercent: Number(options.coupon.appliedPercent) || 0,
+        discountBRL: actualDiscountBRL,
+        discountLocal: actualDiscountLocal,
+        originalOnlineBRL,
+        originalOnlineLocal,
+        originalTotalBRL,
+        originalTotalLocal,
+        baseRateNetBRL: options.coupon.baseRateNetBRL,
+        effectiveMarkupAfter: options.coupon.effectiveMarkupAfter,
+        discountLabel: options.coupon.discountLabel,
+        isPremiumTariff: options.coupon.isPremiumTariff,
+      };
+    }
+  }
+
   const totalBRL = round2((online?.subtotalBRL ?? 0) + (counter?.subtotalBRL ?? 0));
   const totalLocal = round2((online?.subtotalLocal ?? 0) + (counter?.subtotalLocal ?? 0));
 
@@ -803,6 +875,7 @@ export function computePaymentSplit(reservationNode: any, options: PaymentSplitO
     totalRateEstimateBRL,
     totalRateEstimateLocal,
     totalMatches,
+    ...(appliedCouponSummary ? { coupon: appliedCouponSummary } : {}),
     alerts,
     unmappedDescriptions: [...unmapped],
   };

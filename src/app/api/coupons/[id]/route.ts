@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { ensureCouponColumns } from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
 // GET /api/coupons/[id] — Detalhe completo do cupom
@@ -9,6 +10,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
   if (!(await checkAdmin())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+
+  await ensureCouponColumns();
 
   const coupon = await prisma.coupon.findUnique({
     where: { id: params.id },
@@ -54,6 +57,8 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Edição de cupom ${params.id}`);
   if (stepUpErr) return stepUpErr;
 
+  await ensureCouponColumns();
+
   try {
     const body = await req.json();
     const old = await prisma.coupon.findUnique({ where: { id: params.id } });
@@ -65,6 +70,20 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       if (exists) return NextResponse.json({ error: `Código "${body.code}" já existe.` }, { status: 409 });
     }
 
+    const parseOptFloat = (v: any) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = parseFloat(String(v));
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+
+    const nextNat = body.nationalDiscountPercent !== undefined ? parseOptFloat(body.nationalDiscountPercent) : old.nationalDiscountPercent;
+    const nextIntl = body.internationalDiscountPercent !== undefined ? parseOptFloat(body.internationalDiscountPercent) : old.internationalDiscountPercent;
+    const nextLegacy = body.discountValue !== undefined ? parseOptFloat(body.discountValue) : old.discountValue;
+    const syncLegacyValue =
+      body.nationalDiscountPercent !== undefined || body.internationalDiscountPercent !== undefined
+        ? (nextIntl ?? nextNat ?? nextLegacy)
+        : nextLegacy;
+
     const updated = await prisma.coupon.update({
       where: { id: params.id },
       data: {
@@ -73,7 +92,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
         ...(body.description !== undefined && { description: body.description }),
         ...(body.couponType && { couponType: body.couponType }),
         ...(body.discountType && { discountType: body.discountType }),
-        ...(body.discountValue !== undefined && { discountValue: body.discountValue ? parseFloat(body.discountValue) : null }),
+        ...(syncLegacyValue !== undefined && { discountValue: syncLegacyValue }),
+        ...(body.nationalDiscountPercent !== undefined && { nationalDiscountPercent: nextNat }),
+        ...(body.internationalDiscountPercent !== undefined && { internationalDiscountPercent: nextIntl }),
+        ...(body.requirePremiumForInternational !== undefined && { requirePremiumForInternational: Boolean(body.requirePremiumForInternational) }),
+        ...(body.applyOnlyToBaseRate !== undefined && { applyOnlyToBaseRate: Boolean(body.applyOnlyToBaseRate) }),
         ...(body.maxDiscount !== undefined && { maxDiscount: body.maxDiscount ? parseFloat(body.maxDiscount) : null }),
         ...(body.minimumOrderValue !== undefined && { minimumOrderValue: body.minimumOrderValue ? parseFloat(body.minimumOrderValue) : null }),
         ...(body.stackable !== undefined && { stackable: body.stackable }),

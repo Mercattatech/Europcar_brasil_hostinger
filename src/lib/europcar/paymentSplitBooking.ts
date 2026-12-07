@@ -39,6 +39,7 @@ export function resolveBookedPaymentSplit(params: {
           resNumber: params.resNumber,
           isZeroExcess: isZeroExcessBooking(params.bookingData),
           onlineMarkupPercent: fallbackMarkup,
+          coupon: params.bookingData?.coupon?.discountBRL > 0 ? params.bookingData.coupon : undefined,
         });
         if (directSplit) {
           if (params.chargedBRL > 0 && directSplit.online && Math.abs(directSplit.online.subtotalBRL - params.chargedBRL) > AMOUNT_TOLERANCE) {
@@ -63,12 +64,14 @@ export function resolveBookedPaymentSplit(params: {
   });
 
   let bookSplit: PaymentSplit | null = null;
+  const activeCouponOpt = quoteSplit.coupon || (params.bookingData?.coupon?.discountBRL > 0 ? params.bookingData.coupon : undefined);
   try {
     bookSplit = params.bookResNode
       ? computePaymentSplit(params.bookResNode, {
           onlineMarkupPercent: markup,
           resNumber: params.resNumber,
           isZeroExcess: quoteSplit.isZeroExcess,
+          coupon: activeCouponOpt,
         })
       : null;
   } catch (err: any) {

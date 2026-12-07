@@ -14,6 +14,11 @@ export async function POST(req: Request) {
       resNumber: body.resNumber,
       orderValue: body.orderValue ? parseFloat(body.orderValue) : 0,
       carCategory: body.carCategory,
+      scope: body.scope === 'NATIONAL' || body.scope === 'INTERNATIONAL' ? body.scope : undefined,
+      baseRateBRL: body.baseRateBRL !== undefined ? parseFloat(body.baseRateBRL) : undefined,
+      appliedMarkupPercent: body.appliedMarkupPercent !== undefined ? parseFloat(body.appliedMarkupPercent) : undefined,
+      isPremiumTariff: typeof body.isPremiumTariff === 'boolean' ? body.isPremiumTariff : undefined,
+      discountAmountOverride: body.discountAmountOverride !== undefined ? parseFloat(body.discountAmountOverride) : undefined,
     });
 
     return NextResponse.json(result, { status: result.valid ? 200 : 400 });

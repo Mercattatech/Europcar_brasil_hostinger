@@ -57,10 +57,37 @@ function buildOptionalLists(booking: any) {
   };
 }
 
+function buildCouponArg(coupon: any, zeroExcess: boolean) {
+  if (!coupon?.code || !(Number(coupon.discountBRL) > 0)) return null;
+  if (coupon.eligible === false) return null;
+  if (coupon.scope === "INTERNATIONAL" && coupon.requirePremiumForInternational !== false && !zeroExcess) {
+    return null;
+  }
+  return {
+    code: String(coupon.code),
+    scope: coupon.scope || "INTERNATIONAL",
+    appliedPercent: Number(coupon.appliedPercent) || 0,
+    discountBRL: Number(coupon.discountBRL) || 0,
+    discountLocal: Number(coupon.discountLocal) || 0,
+    baseRateNetBRL: Number(coupon.baseRateNetBRL ?? coupon.baseRateBRL) || undefined,
+    effectiveMarkupAfter: coupon.effectiveMarkupAfter != null ? Number(coupon.effectiveMarkupAfter) : undefined,
+    discountLabel: coupon.discountLabel,
+    isPremiumTariff: zeroExcess,
+  };
+}
+
 export function useEtoPaymentSplit(booking: any, setBooking: (updater: (prev: any) => any) => void) {
   const [split, setSplit] = useState<PaymentSplit | null>(null);
   const [status, setStatus] = useState<SplitStatus>("idle");
   const requested = useRef(false);
+  const rawQuoteRef = useRef<{
+    reservation: any;
+    markup: number;
+    isZeroExcess: boolean;
+    extraCodes: Set<string>;
+    knownExtrasBRL: number;
+    knownExtrasLocal: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!booking || requested.current) return;
@@ -133,12 +160,23 @@ export function useEtoPaymentSplit(booking: any, setBooking: (updater: (prev: an
           (booking?.xrsEquipment || []).reduce((s: number, e: any) => s + ((parseFloat(e.price) || 0) * days * (e.qty || 1)), 0)
         ) * 100) / 100;
 
-        const computed = computePaymentSplit(reservation, {
-          onlineMarkupPercent: markup,
-          isZeroExcess: isZeroExcessBooking(booking),
+        const isZeroExcess = isZeroExcessBooking(booking);
+        rawQuoteRef.current = {
+          reservation,
+          markup,
+          isZeroExcess,
           extraCodes,
           knownExtrasBRL,
           knownExtrasLocal,
+        };
+
+        const computed = computePaymentSplit(reservation, {
+          onlineMarkupPercent: markup,
+          isZeroExcess,
+          extraCodes,
+          knownExtrasBRL,
+          knownExtrasLocal,
+          coupon: buildCouponArg(booking?.coupon, isZeroExcess),
         });
         if (!computed) {
           fallback("cotação sem chargeList");
@@ -156,6 +194,28 @@ export function useEtoPaymentSplit(booking: any, setBooking: (updater: (prev: an
       }
     })();
   }, [booking, setBooking]);
+
+  const couponCode = booking?.coupon?.code || "";
+  const couponDiscountBRL = Number(booking?.coupon?.discountBRL) || 0;
+  const couponEligible = booking?.coupon?.eligible !== false;
+  useEffect(() => {
+    const raw = rawQuoteRef.current;
+    if (!raw || status !== "ready") return;
+    const computed = computePaymentSplit(raw.reservation, {
+      onlineMarkupPercent: raw.markup,
+      isZeroExcess: raw.isZeroExcess,
+      extraCodes: raw.extraCodes,
+      knownExtrasBRL: raw.knownExtrasBRL,
+      knownExtrasLocal: raw.knownExtrasLocal,
+      coupon: buildCouponArg(booking?.coupon, raw.isZeroExcess),
+    });
+    if (!computed) return;
+    setSplit(computed);
+    setBooking((prev: any) => {
+      try { sessionStorage.setItem("europcar_booking", JSON.stringify({ ...prev, paymentSplit: computed })); } catch { /* ignora */ }
+      return { ...prev, paymentSplit: computed };
+    });
+  }, [couponCode, couponDiscountBRL, couponEligible, status]);
 
   return { split, status };
 }

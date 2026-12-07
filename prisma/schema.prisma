@@ -477,6 +477,10 @@ model Coupon {
   couponType      String   @default("PROMOTIONAL") // INFLUENCER | COMPANY | INDIVIDUAL | AFFILIATE | EMPLOYEE | CLIENT | CAMPAIGN | COURTESY | FREE | PROMOTIONAL | OTHER
   discountType    String   @default("PERCENTAGE")  // PERCENTAGE | FIXED_VALUE | FREE
   discountValue   Float?   // ex: 10 (10%) ou 50.00 (R$50)
+  nationalDiscountPercent Float? // Percentual específico para reservas nacionais (Brasil POA)
+  internationalDiscountPercent Float? // Percentual específico para reservas internacionais (abatido do markup no Base Rate)
+  requirePremiumForInternational Boolean @default(true) // Exige Tarifa Premium (Franquia Zero) no exterior
+  applyOnlyToBaseRate Boolean @default(true) // Desconto incide apenas no Base Rate (nunca extras/proteções)
   maxDiscount     Float?   // Teto do desconto (ex: R$300 em cupom de 20%)
 
   // Regras comerciais
@@ -546,6 +550,10 @@ model CouponUsage {
   couponCodeSnapshot  String
   discountTypeSnapshot String?
   discountValueSnapshot Float?
+  scopeSnapshot       String?  // NATIONAL | INTERNATIONAL
+  baseRateValue       Float?   // Valor do Base Rate utilizado na apuração
+  appliedPercent      Float?   // Percentual efetivamente descontado
+  premiumTariffApplied Boolean @default(false)
 
   // Valores
   originalValue       Float    // Valor original do pedido

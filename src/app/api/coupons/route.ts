@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { ensureCouponColumns } from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
 // GET /api/coupons — Listar cupons com filtros
@@ -9,6 +10,8 @@ export async function GET(req: Request) {
   if (!(await checkAdmin())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+
+  await ensureCouponColumns();
 
   const { searchParams } = new URL(req.url);
   const status = searchParams.get('status');
@@ -65,6 +68,8 @@ export async function POST(req: Request) {
   const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', 'Criação de cupom de desconto');
   if (stepUpErr) return stepUpErr;
 
+  await ensureCouponColumns();
+
   try {
     const body = await req.json();
 
@@ -78,6 +83,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Já existe um cupom com o código "${code}".` }, { status: 409 });
     }
 
+    const parseOptFloat = (v: any) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = parseFloat(String(v));
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+
+    const nationalDiscountPercent = parseOptFloat(body.nationalDiscountPercent);
+    const internationalDiscountPercent = parseOptFloat(body.internationalDiscountPercent);
+    const legacyDiscountValue = parseOptFloat(body.discountValue);
+    const effectiveDiscountValue =
+      internationalDiscountPercent ?? nationalDiscountPercent ?? legacyDiscountValue;
+
     const coupon = await prisma.coupon.create({
       data: {
         code,
@@ -85,7 +102,11 @@ export async function POST(req: Request) {
         description: body.description || null,
         couponType: body.couponType || 'PROMOTIONAL',
         discountType: body.discountType || 'PERCENTAGE',
-        discountValue: body.discountValue ? parseFloat(body.discountValue) : null,
+        discountValue: effectiveDiscountValue,
+        nationalDiscountPercent,
+        internationalDiscountPercent,
+        requirePremiumForInternational: body.requirePremiumForInternational !== false,
+        applyOnlyToBaseRate: body.applyOnlyToBaseRate !== false,
         maxDiscount: body.maxDiscount ? parseFloat(body.maxDiscount) : null,
         minimumOrderValue: body.minimumOrderValue ? parseFloat(body.minimumOrderValue) : null,
         stackable: body.stackable || false,

@@ -484,5 +484,19 @@ export function buildReservationEmailVars(params: {
     }
   }
 
+  // Benefício de cupom para reservas sem split (ex.: Brasil POA)
+  const nonSplitCoupon = cd?.couponData;
+  if (nonSplitCoupon?.code && Number(nonSplitCoupon.discountBRL) > 0 && !getStoredPaymentSplit(cd)?.coupon) {
+    const discVal = `R$ ${Number(nonSplitCoupon.discountBRL).toFixed(2).replace('.', ',')}`;
+    const pctText = nonSplitCoupon.appliedPercent ? `${nonSplitCoupon.appliedPercent}% no Base Rate` : 'Base Rate';
+    const badgeLine = `🏷️ Cupom ${String(nonSplitCoupon.code).toUpperCase()} (${pctText}): -${discVal}`;
+    vars.LISTA_INCLUIDOS = vars.LISTA_INCLUIDOS
+      ? `${vars.LISTA_INCLUIDOS}<br/><span style="color:#008d36;font-weight:bold;">${badgeLine}</span>`
+      : `<span style="color:#008d36;font-weight:bold;">${badgeLine}</span>`;
+    if (vars.RESUMO_CAIXA) {
+      vars.RESUMO_CAIXA = `<div style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;padding:10px 14px;margin-bottom:10px;color:#065f46;font-size:13px;font-weight:bold;">🎉 Benefício ativo — ${badgeLine}</div>` + vars.RESUMO_CAIXA;
+    }
+  }
+
   return { vars, lists, totalBRL };
 }

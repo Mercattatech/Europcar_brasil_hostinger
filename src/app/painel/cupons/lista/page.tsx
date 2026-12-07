@@ -117,7 +117,12 @@ export default function ListaCupons() {
               <tbody>
                 {coupons.map(c => {
                   const badge = statusBadge[c.status] || statusBadge.CLOSED;
-                  const dl = c.discountType === "PERCENTAGE" ? `${c.discountValue}%` : c.discountType === "FIXED_VALUE" ? fmtBRL(c.discountValue || 0) : "100%";
+                  const hasDual = c.nationalDiscountPercent != null || c.internationalDiscountPercent != null;
+                  const dl = c.discountType === "PERCENTAGE"
+                    ? (hasDual
+                        ? `🇧🇷 ${c.nationalDiscountPercent ?? 0}% · 🌍 ${c.internationalDiscountPercent ?? 0}%${c.requirePremiumForInternational === false ? "" : " (Premium)"}`
+                        : `${c.discountValue ?? 0}%`)
+                    : c.discountType === "FIXED_VALUE" ? fmtBRL(c.discountValue || 0) : "100%";
                   return (
                     <tr key={c.id} className="border-b border-gray-800/50 hover:bg-gray-800/30">
                       <td className="py-3 px-4"><Link href={`/painel/cupons/${c.id}`} className="font-mono font-bold text-green-400 hover:underline">{c.code}</Link></td>

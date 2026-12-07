@@ -21,6 +21,9 @@ import { parseConsentFromCookieHeader } from '@/lib/tracking/consent';
 import { extractAttributionFromRequest } from '@/lib/tracking/attribution';
 import { signConversionToken } from '@/lib/tracking/eventId';
 import { dispatchReservationOutcome, upsertTrackingAttribution } from '@/lib/tracking/dispatcher';
+import { validateCoupon, type ValidateCouponResult } from '@/lib/coupon/validateCoupon';
+import { applyCoupon } from '@/lib/coupon/applyCoupon';
+import { isZeroExcessBooking } from '@/lib/europcar/protectionSummary';
 
 export const dynamic = 'force-dynamic';
 
@@ -251,6 +254,61 @@ export async function POST(request: Request) {
         } catch (pfErr: any) {
           console.warn('[reservas] ⚠️ Erro no pre-flight check (prosseguindo com cautela):', pfErr.message);
         }
+      }
+
+      // Validação server-side do cupom antes de qualquer cobrança na Cielo ou reserva no XRS
+      let verifiedCoupon: ValidateCouponResult | null = null;
+      let verifiedCouponData = couponData;
+      const couponBaseBRL =
+        Number(couponData?.baseRateBRL) ||
+        Number(bookingData?.coupon?.baseRateNetBRL) ||
+        Number(bookingData?.car?.standardBaseNetBRL) ||
+        Number(bookingData?.car?.totalRateEstimateInBookingCurrency) ||
+        0;
+      const couponMarkupPct = Number(
+        bookingData?.etoMarginPercent ??
+        bookingData?.paymentSplit?.onlineMarkupPercent ??
+        couponData?.appliedMarkupBefore ??
+        bookingData?.coupon?.appliedMarkupBefore ??
+        0
+      );
+      const isPremiumTariffForCoupon = isZeroExcessBooking(bookingData);
+      if (couponData?.code) {
+        verifiedCoupon = await validateCoupon({
+          code: String(couponData.code).toUpperCase().trim(),
+          customerEmail: customerData?.email,
+          orderValue: couponBaseBRL,
+          carCategory: checkCategory,
+          stationCountry: bookingData?.stationCountry,
+          pickupStation: checkPickupStation,
+          baseRateBRL: couponBaseBRL,
+          appliedMarkupPercent: couponMarkupPct,
+          isPremiumTariff: isPremiumTariffForCoupon,
+        });
+        if (!verifiedCoupon.valid || !verifiedCoupon.eligible) {
+          return NextResponse.json(
+            { error: verifiedCoupon.benefitHeadline || verifiedCoupon.message || 'Cupom inválido ou não elegível para esta reserva.' },
+            { status: 400 }
+          );
+        }
+        if (verifiedCoupon.scope === 'INTERNATIONAL' && paymentData.method === 'BALCAO') {
+          return NextResponse.json(
+            { error: 'Cupons internacionais são válidos apenas para pagamento pré-pago online com Tarifa Premium.' },
+            { status: 400 }
+          );
+        }
+        verifiedCouponData = {
+          ...couponData,
+          code: String(couponData.code).toUpperCase().trim(),
+          scope: verifiedCoupon.scope,
+          appliedPercent: verifiedCoupon.appliedPercent,
+          discountBRL: verifiedCoupon.discountAmount || Number(couponData?.discountBRL) || 0,
+          discountLocal: verifiedCoupon.discountLocal || Number(couponData?.discountLocal) || 0,
+          baseRateBRL: couponBaseBRL,
+          effectiveMarkupAfter: verifiedCoupon.effectiveMarkupAfter,
+          isPremiumTariff: isPremiumTariffForCoupon,
+          discountLabel: verifiedCoupon.discountLabel || couponData?.discountLabel,
+        };
       }
 
       // 1. Iniciar transação CIELO baseada no paymentData.method
@@ -836,8 +894,14 @@ export async function POST(request: Request) {
                 ? xrsTotalRateBRL
                 : (xrsTotalRateBRL + extrasSumBRL);
 
-              paymentData.amountInCents = Math.round(fullBalcaoBRL * 100);
-              console.log(`[reservas] 💰 Valor Balcão sincronizado com cotação real do GW: R$ ${fullBalcaoBRL.toFixed(2)} (${paymentData.amountInCents} centavos)`);
+              const poaDiscountBRL =
+                verifiedCoupon?.eligible && verifiedCoupon.scope === 'NATIONAL' && verifiedCoupon.discountAmount > 0
+                  ? verifiedCoupon.discountAmount
+                  : 0;
+              const finalBalcaoBRL = Math.max(0, Math.round((fullBalcaoBRL - poaDiscountBRL) * 100) / 100);
+
+              paymentData.amountInCents = Math.round(finalBalcaoBRL * 100);
+              console.log(`[reservas] 💰 Valor Balcão sincronizado com cotação real do GW: R$ ${finalBalcaoBRL.toFixed(2)} (${paymentData.amountInCents} centavos)`);
             }
           }
         }
@@ -1040,7 +1104,7 @@ export async function POST(request: Request) {
                 // Split de pagamento XRS (payerList) — auditoria do que foi cobrado online
                 ...(bookingData?.payerSplit && { payerSplit: bookingData.payerSplit }),
                 // Cupom de desconto aplicado
-                ...(couponData && { couponData }),
+                ...(verifiedCouponData && { couponData: verifiedCouponData }),
                 ...(() => {
                   const effectiveSellerId = sellerLink ? sellerLink.sellerId : (sellerActor?.isSeller ? sellerActor.id : null);
                   return effectiveSellerId
@@ -1062,6 +1126,28 @@ export async function POST(request: Request) {
         finalMerchantOrderId = localRes.merchantOrderId;
          // Vincula a venda ao vendedor (link do cliente ou venda direta do vendedor logado)
          await registerSellerSale({ link: sellerLink, actor: sellerActor, resNumber: localRes.resNumber, merchantOrderId: localRes.merchantOrderId, paymentMethod: paymentData.method, amountInCents: paymentData.amountInCents || 0, bookingData, customerData });
+
+         // Registra uso do cupom e auditoria após reserva salva
+         if (verifiedCoupon?.eligible && verifiedCouponData?.code) {
+           try {
+             await applyCoupon({
+               code: verifiedCouponData.code,
+               customerEmail: customerData?.email || '',
+               customerName: `${customerData?.nome || ''} ${customerData?.sobrenome || ''}`.trim() || undefined,
+               reservationId: localRes.id,
+               resNumber: localRes.resNumber || undefined,
+               orderValue: couponBaseBRL,
+               carCategory: checkCategory,
+               scope: verifiedCoupon.scope,
+               baseRateBRL: couponBaseBRL,
+               appliedMarkupPercent: couponMarkupPct,
+               isPremiumTariff: isPremiumTariffForCoupon,
+               discountAmountOverride: Number(verifiedCouponData.discountBRL) || verifiedCoupon.discountAmount,
+             });
+           } catch (couponLogErr: any) {
+             console.warn('[reservas] Falha ao registrar uso do cupom (reserva mantida):', couponLogErr?.message);
+           }
+         }
       } catch (dbSaveErr: any) {
         // DB save failed — for BALCÃO, we still confirm with local ID
         // PIX/CREDIT would already have been charged, so log and continue
@@ -1084,6 +1170,7 @@ export async function POST(request: Request) {
             xrsInsurances: Array.isArray(xrsInsurances) ? xrsInsurances : [],
             xrsEquipment: Array.isArray(xrsEquipment) ? xrsEquipment : [],
             paymentMethod: paymentData.method,
+            ...(verifiedCouponData && { couponData: verifiedCouponData }),
             ...(paymentSplit && { paymentSplit }),
           };
 

@@ -138,9 +138,15 @@ export default function HeroSearchForm() {
   const [couponMessage, setCouponMessage] = useState("");
   const [couponLoading, setCouponLoading] = useState(false);
   const [couponLabel, setCouponLabel] = useState("");
+  const [couponDetails, setCouponDetails] = useState<{
+    nationalDiscountPercent?: number | null;
+    internationalDiscountPercent?: number | null;
+    requirePremiumForInternational?: boolean;
+  } | null>(null);
 
   const validateCouponCode = async (code: string) => {
-    if (!code.trim()) return;
+    const normalized = code.toUpperCase().trim();
+    if (!normalized) return;
     setCouponLoading(true);
     setCouponValid(null);
     setCouponMessage("");
@@ -148,21 +154,33 @@ export default function HeroSearchForm() {
       const res = await fetch("/api/coupons/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: code.toUpperCase().trim(), orderValue: 0 }),
+        body: JSON.stringify({
+          code: normalized,
+          orderValue: 0,
+          stationCountry: stationCountryCode || undefined,
+          pickupStation: pickupLocation || undefined,
+        }),
       });
       const data = await res.json();
       if (data.valid) {
         setCouponValid(true);
+        setCouponCode(data.code || normalized);
         setCouponMessage(data.message || "Cupom válido!");
-        setCouponLabel(data.discountLabel || "");
-        // Salvar no cookie para o checkout auto-preencher
-        document.cookie = `ref_code=${code.toUpperCase().trim()};path=/;max-age=${60*60*24*30};samesite=lax`;
+        setCouponLabel(data.discountLabel || data.benefitHeadline || "");
+        setCouponDetails({
+          nationalDiscountPercent: data.nationalDiscountPercent ?? null,
+          internationalDiscountPercent: data.internationalDiscountPercent ?? null,
+          requirePremiumForInternational: data.requirePremiumForInternational !== false,
+        });
+        document.cookie = `ref_code=${data.code || normalized};path=/;max-age=${60*60*24*30};samesite=lax`;
       } else {
         setCouponValid(false);
+        setCouponDetails(null);
         setCouponMessage(data.message || "Cupom inválido.");
       }
     } catch {
       setCouponValid(false);
+      setCouponDetails(null);
       setCouponMessage("Erro ao validar. Tente novamente.");
     }
     setCouponLoading(false);
@@ -173,11 +191,12 @@ export default function HeroSearchForm() {
     setCouponValid(null);
     setCouponMessage("");
     setCouponLabel("");
+    setCouponDetails(null);
     document.cookie = "ref_code=;path=/;max-age=0";
   };
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Auto-fill contractID from URL (e.g. when clicking a promotion)
+  // Auto-fill contractID or coupon/ref from URL
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
@@ -186,7 +205,13 @@ export default function HeroSearchForm() {
         setTarifNumber(contractFromURL);
         setShowTariffPopover(true);
       }
+      const couponFromURL = (urlParams.get('coupon') || urlParams.get('cupom') || urlParams.get('ref') || '').trim().toUpperCase();
+      if (couponFromURL) {
+        setCouponCode(couponFromURL);
+        validateCouponCode(couponFromURL);
+      }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Date Picker Custom Popover
@@ -437,6 +462,8 @@ export default function HeroSearchForm() {
     });
     if (stationCountryCode) params.set("stationCountry", stationCountryCode);
     if (tarifNumber) params.set("contractID", tarifNumber);
+    const activeCouponForSearch = couponValid === true ? couponCode.trim().toUpperCase() : "";
+    if (activeCouponForSearch) params.set("coupon", activeCouponForSearch);
 
     // Journey tracking — Step 1: Search
     try {
@@ -463,6 +490,7 @@ export default function HeroSearchForm() {
           returnTime: fmtTime(returnTime),
           country,
           contractID: tarifNumber || null,
+          ...(activeCouponForSearch ? { couponCode: activeCouponForSearch } : {}),
         }),
       }).catch(() => {});
     } catch {}
@@ -1038,13 +1066,27 @@ export default function HeroSearchForm() {
 
                     {/* Feedback */}
                     {couponValid === true && (
-                      <div className="bg-green-50 border border-green-200 rounded-lg p-3 flex items-center gap-2">
-                        <svg className="w-5 h-5 text-green-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <div className="bg-green-50 border border-green-200 rounded-lg p-3 flex items-start gap-2">
+                        <svg className="w-5 h-5 text-green-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
                         </svg>
-                        <div>
+                        <div className="space-y-1">
                           <p className="text-sm font-bold text-green-700">{couponLabel}</p>
                           <p className="text-xs text-green-600">{couponMessage}</p>
+                          {couponDetails && (couponDetails.internationalDiscountPercent || couponDetails.nationalDiscountPercent) && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {(couponDetails.nationalDiscountPercent ?? 0) > 0 && (
+                                <span className="text-[10px] font-bold bg-white border border-green-300 text-green-800 px-2 py-0.5 rounded-full">
+                                  🇧🇷 Brasil: {couponDetails.nationalDiscountPercent}% OFF
+                                </span>
+                              )}
+                              {(couponDetails.internationalDiscountPercent ?? 0) > 0 && (
+                                <span className="text-[10px] font-bold bg-white border border-blue-300 text-blue-800 px-2 py-0.5 rounded-full">
+                                  🌍 Exterior: {couponDetails.internationalDiscountPercent}% OFF{couponDetails.requirePremiumForInternational ? " (Tarifa Premium)" : ""}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1058,9 +1100,12 @@ export default function HeroSearchForm() {
                     )}
                   </div>
 
-                  <div className="bg-[#f2f2f2] p-5">
-                    <p className="text-gray-600 font-medium text-[13px] leading-snug">
-                      ⚠️ Descontos por cupom são válidos apenas para pagamentos via <strong>cartão de crédito</strong> ou <strong>PIX</strong>.
+                  <div className="bg-[#f2f2f2] p-4 space-y-1">
+                    <p className="text-gray-700 font-medium text-[12px] leading-snug">
+                      ✅ <strong>Reservas Internacionais:</strong> desconto aplicado no <strong>Pré-pago</strong> com <strong>Tarifa Premium</strong> sobre o valor da locação (Base Rate).
+                    </p>
+                    <p className="text-gray-600 font-normal text-[12px] leading-snug">
+                      🇧🇷 <strong>Reservas no Brasil:</strong> segue normalmente em POA com desconto no Base Rate.
                     </p>
                   </div>
                 </div>

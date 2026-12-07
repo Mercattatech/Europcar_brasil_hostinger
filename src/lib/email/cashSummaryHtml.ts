@@ -338,6 +338,15 @@ export function buildCashSummaryFromSplit(
         isIncluded: true,
       });
     }
+
+    // 7. Benefício de cupom aplicado no Base Rate
+    if (split.coupon && split.coupon.discountBRL > 0) {
+      onlineItems.push({
+        label: `🏷️ Cupom ${split.coupon.code} (${split.coupon.appliedPercent}% no Base Rate)`,
+        value: `-${formatBRL(split.coupon.discountBRL)}`,
+        isIncluded: true,
+      });
+    }
   }
 
   // ── Bloco A PAGAR NO BALCÃO (Foto 3) ──────────────────────────────────────

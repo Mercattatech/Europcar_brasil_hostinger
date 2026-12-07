@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "test:payment": "node --no-warnings --test tests/paymentSplit.test.mjs",
+    "test:coupon": "node --import ./tests/ts-loader.mjs --no-warnings --test tests/couponEngine.test.mjs",
     "test:tracking": "node --import ./tests/ts-loader.mjs --no-warnings --test tests/tracking.test.mjs",
     "test:seo": "node --import ./tests/ts-loader.mjs --no-warnings --test tests/seoGeo.test.mjs",
     "postinstall": "prisma generate",

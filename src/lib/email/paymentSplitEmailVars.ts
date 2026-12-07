@@ -51,6 +51,11 @@ export function buildPaymentSplitEmailVars(
   if (online) {
     onlineItemsTxt.push(...online.lines.filter((l) => !isVat(l)).map(lineTxt));
     onlineItemsTxt.push(...(online.included || []).map(incTxt));
+    if (split.coupon && split.coupon.discountBRL > 0) {
+      onlineItemsTxt.push(
+        `<span style="color:#008d36;font-weight:bold;">🏷️ Cupom ${esc(split.coupon.code)} (${split.coupon.appliedPercent}% no Base Rate): -${esc(formatBRL(split.coupon.discountBRL))}</span>`
+      );
+    }
   }
 
   const counterItemsTxt: string[] = [];

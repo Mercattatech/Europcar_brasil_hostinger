@@ -11,6 +11,7 @@ import CheckoutSecurityPopup from "@/components/checkout/CheckoutSecurityPopup";
 import { safeTermsHref } from "@/lib/termsUrlPolicy";
 import { useEtoPaymentSplit } from "./usePaymentSplit";
 import { formatPhoneInput } from "@/lib/europcar/driverDocument";
+import { resolveStationScope } from "@/lib/coupon/couponPricing";
 
 // Helper: detecta se um item representa correntes para neve
 const isSnowChainsItem = (item: any): boolean => {
@@ -68,22 +69,81 @@ export default function CheckoutPage() {
   const [couponError, setCouponError] = useState("");
   const [acceptCouponTerms, setAcceptCouponTerms] = useState(false);
 
-  const handleValidateCoupon = async () => {
-    if (!couponCode.trim()) return;
+  const handleValidateCoupon = async (overrideCode?: unknown) => {
+    const rawCode = typeof overrideCode === "string" ? overrideCode : couponCode;
+    const codeToUse = rawCode.toUpperCase().trim();
+    if (!codeToUse) return;
     setCouponLoading(true);
     setCouponError("");
     setCouponResult(null);
     try {
+      const sc = booking?.stationCountry;
+      const ps = booking?.pickupStation || booking?.car?.pickupLoc;
+      const scope = resolveStationScope(sc, ps);
+      const isZeroExcess = isZeroExcessBooking(booking);
+      const isEto = booking?.tariffType === "ETO";
+      const rawBaseBRL = isEto
+        ? (Number(booking?.coupon?.baseRateNetBRL) || Number(booking?.car?.standardBaseNetBRL) || Number(booking?.car?.totalRateEstimateInBookingCurrency) || 0)
+        : (Number(booking?.car?.totalRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimate) || 0);
+      const rawBaseLocal = isEto
+        ? (Number(booking?.coupon?.baseRateLocal) || Number(booking?.car?.standardBaseNetLocal) || Number(booking?.car?.totalRateEstimate) || 0)
+        : (Number(booking?.car?.totalRateEstimate) || 0);
+      const markupPct = isEto ? (Number(booking?.etoMarginPercent ?? paymentSplit?.onlineMarkupPercent ?? 0)) : 0;
+
       const res = await fetch("/api/coupons/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: couponCode.toUpperCase().trim(), customerEmail: email, orderValue: 0 }),
+        body: JSON.stringify({
+          code: codeToUse,
+          customerEmail: email,
+          orderValue: rawBaseBRL,
+          stationCountry: sc,
+          pickupStation: ps,
+          baseRateBRL: rawBaseBRL,
+          baseRateLocal: rawBaseLocal,
+          appliedMarkupPercent: markupPct,
+          isPremiumTariff: isZeroExcess,
+        }),
       });
       const data = await res.json();
-      if (data.valid) {
-        setCouponResult(data);
+      if (data.valid && data.eligible !== false) {
+        setCouponCode(codeToUse);
+        const verifiedDiscBRL = Number(data.discountBRL ?? data.discountAmount) || 0;
+        setCouponResult({ ...data, discountBRL: verifiedDiscBRL });
+        const nextCoupon = {
+          code: codeToUse,
+          eligible: true,
+          scope: data.scope || scope,
+          requestedPercent: data.requestedPercent,
+          appliedPercent: data.appliedPercent,
+          appliedMarkupBefore: data.appliedMarkupBefore ?? markupPct,
+          effectiveMarkupAfter: data.effectiveMarkupAfter ?? markupPct,
+          baseRateNetBRL: data.baseRateBRL || rawBaseBRL,
+          baseRateLocal: data.baseRateLocal || rawBaseLocal,
+          discountBRL: verifiedDiscBRL,
+          discountLocal: data.discountLocal || 0,
+          requirePremiumForInternational: data.requirePremiumForInternational !== false,
+          isPremiumTariff: isZeroExcess,
+          discountLabel: data.discountLabel,
+          benefitHeadline: data.benefitHeadline || data.message,
+        };
+        setBooking((prev: any) => {
+          if (!prev) return prev;
+          const updated = { ...prev, coupon: nextCoupon };
+          try { sessionStorage.setItem("europcar_booking", JSON.stringify(updated)); } catch {}
+          return updated;
+        });
+        if (nextCoupon.scope === "INTERNATIONAL" && paymentMethod === "BALCAO") {
+          setPaymentMethod("CREDIT");
+        }
       } else {
-        setCouponError(data.message || "Cupom inválido.");
+        setCouponError(data.benefitHeadline || data.message || "Cupom inválido.");
+        setBooking((prev: any) => {
+          if (!prev || !prev.coupon) return prev;
+          const { coupon: _c, ...rest } = prev;
+          try { sessionStorage.setItem("europcar_booking", JSON.stringify(rest)); } catch {}
+          return rest;
+        });
       }
     } catch {
       setCouponError("Erro ao validar cupom.");
@@ -91,7 +151,18 @@ export default function CheckoutPage() {
     setCouponLoading(false);
   };
 
-  const removeCoupon = () => { setCouponResult(null); setCouponCode(""); setCouponError(""); };
+  const removeCoupon = () => {
+    setCouponResult(null);
+    setCouponCode("");
+    setCouponError("");
+    setAcceptCouponTerms(false);
+    setBooking((prev: any) => {
+      if (!prev || !prev.coupon) return prev;
+      const { coupon: _c, ...rest } = prev;
+      try { sessionStorage.setItem("europcar_booking", JSON.stringify(rest)); } catch {}
+      return rest;
+    });
+  };
 
   // Auto-preencher cupom se veio por link de referral (cookie)
   useEffect(() => {
@@ -122,6 +193,11 @@ export default function CheckoutPage() {
 
   // Pagamento
   const [paymentMethod, setPaymentMethod] = useState<"BALCAO" | "CREDIT" | "PIX" | "VOUCHER_ETO" | "VOUCHER_EXO">("BALCAO");
+  useEffect(() => {
+    if (booking?.coupon?.eligible !== false && booking?.coupon?.scope === "INTERNATIONAL" && paymentMethod === "BALCAO") {
+      setPaymentMethod("CREDIT");
+    }
+  }, [booking?.coupon?.scope, booking?.coupon?.eligible, paymentMethod]);
   const [ccName, setCcName] = useState("");
   const [ccNumber, setCcNumber] = useState("");
   const [ccValidity, setCcValidity] = useState("");
@@ -241,6 +317,33 @@ export default function CheckoutPage() {
       if (parsed.tariffType === 'ETO' && paymentMethod === 'BALCAO') {
         setPaymentMethod('CREDIT');
       }
+      // Hidrata cupom vindo da Step 1/2/3 automaticamente
+      if (parsed.coupon?.code) {
+        setCouponCode(parsed.coupon.code);
+        if (parsed.coupon.eligible !== false) {
+          setCouponResult({
+            valid: true,
+            eligible: true,
+            code: parsed.coupon.code,
+            scope: parsed.coupon.scope,
+            requestedPercent: parsed.coupon.requestedPercent,
+            appliedPercent: parsed.coupon.appliedPercent,
+            appliedMarkupBefore: parsed.coupon.appliedMarkupBefore,
+            effectiveMarkupAfter: parsed.coupon.effectiveMarkupAfter,
+            baseRateBRL: parsed.coupon.baseRateNetBRL ?? parsed.coupon.baseRateBRL,
+            baseRateLocal: parsed.coupon.baseRateLocal,
+            discountBRL: parsed.coupon.discountBRL,
+            discountLocal: parsed.coupon.discountLocal,
+            requirePremiumForInternational: parsed.coupon.requirePremiumForInternational,
+            isPremiumTariff: parsed.coupon.isPremiumTariff,
+            discountLabel: parsed.coupon.discountLabel || `${parsed.coupon.appliedPercent || 0}% OFF (Base Rate)`,
+            message: parsed.coupon.benefitHeadline || parsed.coupon.message || "Cupom aplicado com sucesso!",
+          });
+          if (parsed.coupon.scope === "INTERNATIONAL" && paymentMethod === "BALCAO") {
+            setPaymentMethod("CREDIT");
+          }
+        }
+      }
       // Journey tracking — Step 4: Reached checkout
       try {
         const sessionId = sessionStorage.getItem("europcar_journey_session");
@@ -289,7 +392,9 @@ export default function CheckoutPage() {
                 extrasTotal: extrasTotal,
                 carPrice: baseCarPrice,
                 totalPrice: totalPrice,
+                ...(parsed.coupon?.code ? { coupon: parsed.coupon } : {}),
               },
+              ...(parsed.coupon?.code ? { couponCode: parsed.coupon.code, couponDiscountBRL: parsed.coupon.discountBRL || 0 } : {}),
               paymentMethod: parsed.tariffType === 'ETO' ? 'CREDIT' : paymentMethod,
             }),
           }).catch(() => { });
@@ -852,9 +957,18 @@ export default function CheckoutPage() {
   }, 0);
 
   // Valor a cobrar online = total XRS − sobretaxa aeroporto (paga no balcão)
+  const checkoutScope = resolveStationScope(booking?.stationCountry, booking?.pickupStation || car?.pickupLoc);
+  const isBrazilReservation = checkoutScope === "NATIONAL";
+  const isIntlCouponActive = !isBrazilReservation && !!couponResult && couponResult.eligible !== false;
+  const activeCouponDiscountBRL =
+    tariffType === "ETO"
+      ? (paymentSplit?.coupon?.discountBRL ?? (!paymentSplit && couponResult?.eligible !== false ? Number(couponResult?.discountBRL ?? couponResult?.discountAmount) || 0 : 0))
+      : (isBrazilReservation && couponResult && couponResult.eligible !== false ? Math.max(0, Number(couponResult.discountBRL ?? couponResult.discountAmount) || 0) : 0);
+
   // ETO com regra por linha: on-line = linhas com payer ba (payerList) + margem do painel.
   // Com o split ativo NUNCA cai no cálculo antigo: sem linha com ba, on-line = 0 (tudo no balcão).
-  const legacyBaseAmountBRL = Math.max(0, (totalBRL > 0 ? totalBRL : totalRateXRS) - airportSurchargeBRL);
+  const legacyCouponDeductionBRL = !paymentSplit && couponResult?.eligible !== false ? (Number(couponResult?.discountBRL ?? couponResult?.discountAmount) || 0) : 0;
+  const legacyBaseAmountBRL = Math.max(0, (totalBRL > 0 ? totalBRL : totalRateXRS) - airportSurchargeBRL - legacyCouponDeductionBRL);
   const baseAmountBRL = paymentSplit ? (paymentSplit.online?.subtotalBRL ?? 0) : legacyBaseAmountBRL;
   const amountInCents = Math.round(baseAmountBRL * 100);
   const splitLoading = tariffType === 'ETO' && (splitStatus === 'loading' || splitStatus === 'idle');
@@ -866,8 +980,21 @@ export default function CheckoutPage() {
   for (const eq of booking?.xrsEquipment || []) if (eq?.code && eq?.name) splitNameOverrides[String(eq.code).toUpperCase()] = eq.name;
   const rememberSplitForConfirmation = (res: string, serverSplit?: any) => {
     const s = serverSplit || paymentSplit;
-    if (!res || !s) return;
-    try { sessionStorage.setItem(`europcar_payment_split_${res}`, JSON.stringify(s)); } catch { }
+    if (!res) return;
+    if (s) {
+      try { sessionStorage.setItem(`europcar_payment_split_${res}`, JSON.stringify(s)); } catch { }
+    }
+    if (couponResult && couponResult.eligible !== false && activeCouponDiscountBRL > 0) {
+      try {
+        sessionStorage.setItem(`europcar_coupon_${res}`, JSON.stringify({
+          code: couponCode.toUpperCase().trim(),
+          scope: couponResult.scope,
+          appliedPercent: couponResult.appliedPercent,
+          discountBRL: activeCouponDiscountBRL,
+          discountLabel: couponResult.discountLabel,
+        }));
+      } catch { }
+    }
   };
 
   // Para BALCÃO: total completo = veículo + proteções (xrsInsurances) + equipamentos + extras DB
@@ -885,7 +1012,8 @@ export default function CheckoutPage() {
     return s + parseFloat(ins.priceBRL || 0);
   }, 0);
   // Full amount for BALCÃO confirmation page and EUR display (all paid at counter)
-  const balcaoFullAmountCents = Math.round(((totalBRL > 0 ? totalBRL : totalRateXRS) + _extrasSumBRL + _equipSumBRL + _insSumBRL) * 100);
+  const poaCouponDeductionBRL = isBrazilReservation && couponResult?.eligible !== false ? (Number(couponResult?.discountBRL ?? couponResult?.discountAmount) || 0) : 0;
+  const balcaoFullAmountCents = Math.round(Math.max(0, (totalBRL > 0 ? totalBRL : totalRateXRS) + _extrasSumBRL + _equipSumBRL + _insSumBRL - poaCouponDeductionBRL) * 100);
 
 
   // Fidelidade e voo são opcionais: só envia o que foi realmente preenchido
@@ -946,13 +1074,23 @@ export default function CheckoutPage() {
           xrsInsurances: booking?.xrsInsurances || [],
           voucherData: undefined,
           // Cupom de desconto
-          ...(couponResult ? {
+          ...(couponResult && couponResult.eligible !== false ? {
             couponData: {
-              code: couponCode,
+              code: couponCode.toUpperCase().trim(),
+              scope: couponResult.scope,
+              appliedPercent: couponResult.appliedPercent,
+              discountBRL: activeCouponDiscountBRL,
+              discountLocal: couponResult.discountLocal || paymentSplit?.coupon?.discountLocal || 0,
+              baseRateBRL: couponResult.baseRateBRL || booking?.coupon?.baseRateNetBRL || 0,
+              appliedMarkupBefore: couponResult.appliedMarkupBefore ?? booking?.coupon?.appliedMarkupBefore ?? 0,
+              effectiveMarkupAfter: couponResult.effectiveMarkupAfter ?? booking?.coupon?.effectiveMarkupAfter ?? 0,
+              isPremiumTariff: isZeroExcessBooking(booking),
               discountLabel: couponResult.discountLabel,
               accepted: acceptCouponTerms,
               acceptedAt: new Date().toISOString(),
-              acceptedText: "Desconto válido exclusivamente para pagamentos via cartão de crédito ou PIX",
+              acceptedText: isBrazilReservation
+                ? "Desconto aplicado sobre o Base Rate da locação nacional"
+                : "Desconto válido exclusivamente para pagamentos pré-pagos com Tarifa Premium sobre o Base Rate",
             },
           } : {}),
         }),
@@ -1902,8 +2040,8 @@ export default function CheckoutPage() {
             <div className="bg-white rounded-lg border border-gray-200 p-5 md:p-8 shadow-sm">
               <h2 className="text-xl font-black text-gray-900 mb-6">2. Forma de Pagamento</h2>
               <div className="space-y-4">
-                {/* Balcão — only for POA tariff */}
-                {tariffType !== 'ETO' && (
+                {/* Balcão — only for POA tariff and not blocked by international coupon */}
+                {tariffType !== 'ETO' && !isIntlCouponActive && (
                   <label
                     onClick={() => {
                       const isBrazilStation = !booking?.stationCountry || booking.stationCountry === 'BR' || (booking?.pickupStation && booking.pickupStation.toUpperCase().startsWith('BR'));
@@ -2118,12 +2256,17 @@ export default function CheckoutPage() {
               <h3 className="text-sm font-bold text-gray-700 flex items-center gap-2">🎟️ Cupom de Desconto</h3>
               {couponResult ? (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between bg-green-100 rounded-lg p-3">
-                    <div>
-                      <p className="text-sm font-bold text-green-700">✅ {couponResult.discountLabel}</p>
-                      <p className="text-xs text-green-600">{couponResult.message}</p>
+                  <div className="flex items-center justify-between bg-green-100 rounded-lg p-3 gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-green-800">🎉 Benefício ativo — Cupom {couponCode.toUpperCase()} ({couponResult.discountLabel})</p>
+                      <p className="text-xs text-green-700">{couponResult.benefitHeadline || couponResult.message}</p>
+                      {activeCouponDiscountBRL > 0 && (
+                        <p className="text-xs font-black text-[#008d36] mt-0.5">
+                          Economia aplicada no Base Rate: -{fmtBRL(activeCouponDiscountBRL)}
+                        </p>
+                      )}
                     </div>
-                    <button onClick={removeCoupon} className="text-xs text-red-500 font-bold hover:underline">Remover</button>
+                    <button type="button" onClick={removeCoupon} className="text-xs text-red-500 font-bold hover:underline shrink-0">Remover</button>
                   </div>
 
                   {/* Checkbox de aceite obrigatório */}
@@ -2135,7 +2278,11 @@ export default function CheckoutPage() {
                       className="mt-0.5 w-4 h-4 rounded border-gray-300 text-green-600 focus:ring-green-500 accent-green-600"
                     />
                     <span className="text-xs text-gray-700 leading-relaxed">
-                      Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> é válido exclusivamente para pagamentos realizados via <strong>cartão de crédito</strong> ou <strong>PIX</strong>. Caso o pagamento seja feito por outro meio, o desconto não será aplicado.
+                      {isBrazilReservation ? (
+                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> incide exclusivamente sobre o <strong>valor base da locação (Base Rate)</strong> para pagamento direto no balcão da loja no Brasil, sem incluir extras ou opcionais.</>
+                      ) : (
+                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> é válido exclusivamente para pagamentos pré-pagos (<strong>cartão de crédito</strong> ou <strong>PIX</strong>) com <strong>Tarifa Premium (Franquia Zero)</strong>, aplicado apenas sobre o <strong>Base Rate</strong>.</>
+                      )}
                     </span>
                   </label>
                   {!acceptCouponTerms && (
@@ -2157,7 +2304,7 @@ export default function CheckoutPage() {
                     />
                     <button
                       type="button"
-                      onClick={handleValidateCoupon}
+                      onClick={() => handleValidateCoupon()}
                       disabled={couponLoading || !couponCode.trim()}
                       className="bg-[#008d36] hover:bg-[#007a2d] text-white font-bold px-4 py-2.5 rounded-lg text-sm transition-colors disabled:opacity-50"
                     >
@@ -2418,13 +2565,15 @@ export default function CheckoutPage() {
 
                 const isBalcaoOnly = paymentMethod === 'BALCAO';
                 const vehicleTotalBRL = totalBRL > 0 ? totalBRL : totalRateXRS;
+                const nonSplitCouponBRL = activeCouponDiscountBRL > 0 ? activeCouponDiscountBRL : 0;
 
                 // Valores em BRL
                 const balcaoAmountBRL = isBalcaoOnly
-                  ? (vehicleTotalBRL + extrasVal + equipVal)
+                  ? Math.max(0, vehicleTotalBRL + extrasVal + equipVal - (isBrazilReservation ? nonSplitCouponBRL : 0))
                   : (airportSurchargeBRL + extrasVal + equipVal);
                 const onlineAmountBRL = isBalcaoOnly ? 0 : baseAmountBRL;
                 const totalGeralBRL = onlineAmountBRL + balcaoAmountBRL;
+                const originalTotalGeralBRL = nonSplitCouponBRL > 0 ? totalGeralBRL + nonSplitCouponBRL : totalGeralBRL;
 
                 // Valores em moeda local
                 const onlineLocal = hasLocal ? onlineAmountBRL / exchangeRate : 0;
@@ -2489,6 +2638,21 @@ export default function CheckoutPage() {
 
                 return (
                   <div className="space-y-3.5">
+                    {nonSplitCouponBRL > 0 && couponResult && (
+                      <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs" data-testid="summary-coupon-banner">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-emerald-900">
+                            🎉 Benefício ativo — Cupom {couponCode.toUpperCase()}
+                          </p>
+                          <p className="text-[11px] text-emerald-800 font-medium leading-snug">
+                            Desconto de {couponResult.appliedPercent}% aplicado sobre o Base Rate (tarifa de locação).
+                          </p>
+                        </div>
+                        <span className="text-xs font-black text-[#008d36] bg-white border border-emerald-200 rounded-lg px-2 py-1 shrink-0 whitespace-nowrap">
+                          -{fmtBRL(nonSplitCouponBRL)}
+                        </span>
+                      </div>
+                    )}
                     {/* ── 1. PAGAR ONLINE ── */}
                     <div className="bg-white border-2 border-emerald-500/30 rounded-xl p-4 shadow-2xs">
                       <div className="flex items-start justify-between gap-2 mb-1">
@@ -2670,6 +2834,13 @@ export default function CheckoutPage() {
                           </div>
                         )}
 
+                        {isBalcaoOnly && nonSplitCouponBRL > 0 && couponResult && (
+                          <div className="flex justify-between items-start gap-2 pt-1.5 border-t border-emerald-100 text-[#008d36] font-bold">
+                            <span className="truncate">🏷️ Cupom {couponCode.toUpperCase()} ({couponResult.appliedPercent}% no Base Rate)</span>
+                            <span className="shrink-0 whitespace-nowrap">-{fmtBRL(nonSplitCouponBRL)}</span>
+                          </div>
+                        )}
+
                         {balcaoAmountBRL === 0 && (
                           <div className="text-gray-500 text-[11px] italic flex items-center gap-1.5">
                             <span className="text-gray-400 font-bold">-</span>
@@ -2689,12 +2860,22 @@ export default function CheckoutPage() {
                           </span>
                         </div>
                         <div className="text-right shrink-0">
+                          {nonSplitCouponBRL > 0 && (
+                            <span className="text-[11px] font-semibold text-amber-800/70 line-through whitespace-nowrap block">
+                              De {fmtBRL(originalTotalGeralBRL)}
+                            </span>
+                          )}
                           <span className="text-lg sm:text-xl font-black text-amber-950 whitespace-nowrap block">
                             {fmtBRL(totalGeralBRL)}
                           </span>
                           {hasLocal && (
                             <span className="text-xs font-semibold text-amber-800 whitespace-nowrap block mt-0.5">
                               (Aprox. {fmtLocal(totalGeralLocal)})
+                            </span>
+                          )}
+                          {nonSplitCouponBRL > 0 && (
+                            <span className="text-[10px] font-bold text-[#008d36] whitespace-nowrap block mt-0.5">
+                              Você economizou {fmtBRL(nonSplitCouponBRL)}
                             </span>
                           )}
                         </div>

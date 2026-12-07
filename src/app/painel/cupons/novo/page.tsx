@@ -39,6 +39,10 @@ export default function NovoCupom() {
     couponType: "PROMOTIONAL",
     discountType: "PERCENTAGE",
     discountValue: "",
+    nationalDiscountPercent: "",
+    internationalDiscountPercent: "",
+    requirePremiumForInternational: true,
+    applyOnlyToBaseRate: true,
     maxDiscount: "",
     minimumOrderValue: "",
     stackable: false,
@@ -69,8 +73,20 @@ export default function NovoCupom() {
     setError("");
     if (!form.code.trim()) { setError("Código é obrigatório."); return; }
     if (!form.name.trim()) { setError("Nome é obrigatório."); return; }
-    if (form.discountType !== "FREE" && (!form.discountValue || parseFloat(form.discountValue) <= 0)) {
-      setError("Valor do desconto é obrigatório."); return;
+    if (form.discountType === "PERCENTAGE") {
+      const nat = parseFloat(form.nationalDiscountPercent || "0");
+      const intl = parseFloat(form.internationalDiscountPercent || "0");
+      if ((!Number.isFinite(nat) || nat <= 0) && (!Number.isFinite(intl) || intl <= 0)) {
+        setError("Informe ao menos um percentual maior que 0% (Nacional ou Internacional).");
+        return;
+      }
+      if (nat > 100 || intl > 100) {
+        setError("O percentual de desconto não pode ultrapassar 100%.");
+        return;
+      }
+    } else if (form.discountType !== "FREE" && (!form.discountValue || parseFloat(form.discountValue) <= 0)) {
+      setError("Valor do desconto é obrigatório.");
+      return;
     }
 
     setSaving(true);
@@ -180,22 +196,78 @@ export default function NovoCupom() {
                 </button>
               ))}
             </div>
-            {form.discountType !== "FREE" && (
+            {form.discountType === "PERCENTAGE" && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="bg-gray-800/80 border border-gray-700 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-sm font-bold text-white">🇧🇷 Percentual Nacional (%)</label>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">Brasil · POA</span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      value={form.nationalDiscountPercent}
+                      onChange={e => u("nationalDiscountPercent", e.target.value)}
+                      className="w-full bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600 font-mono"
+                      placeholder="Ex: 10 (deixe vazio se não valer no Brasil)"
+                    />
+                    <p className="text-[11px] text-gray-400">Aplicado sobre o Base Rate em reservas no Brasil (segue POA normalmente).</p>
+                  </div>
+
+                  <div className="bg-gray-800/80 border border-gray-700 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-sm font-bold text-white">🌍 Percentual Internacional (%)</label>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-300">Pré-pago + Premium</span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      value={form.internationalDiscountPercent}
+                      onChange={e => u("internationalDiscountPercent", e.target.value)}
+                      className="w-full bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600 font-mono"
+                      placeholder="Ex: 15 (deixe vazio se não valer fora do Brasil)"
+                    />
+                    <p className="text-[11px] text-gray-400">Abatido diretamente do markup sobre o Base Rate em reservas pré-pagas internacionais.</p>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-3 p-4 bg-blue-950/30 border border-blue-700/40 rounded-xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.requirePremiumForInternational}
+                    onChange={e => u("requirePremiumForInternational", e.target.checked)}
+                    className="w-5 h-5 mt-0.5 accent-green-600"
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-white">Exigir Tarifa Premium (Franquia Zero) em reservas internacionais</p>
+                    <p className="text-[11px] text-gray-400">Recomendado: sem a Tarifa Premium contratada, o cliente não fica elegível ao desconto internacional e o pagamento aparece apenas no modelo Pré-pago.</p>
+                  </div>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div>
+                    <label className="text-sm font-bold text-gray-400 block mb-1">Desconto máximo (R$) — opcional</label>
+                    <input type="number" step="0.01" value={form.maxDiscount} onChange={e => u("maxDiscount", e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600" placeholder="Sem teto (opcional)" />
+                  </div>
+                  <div className="bg-emerald-950/40 border border-emerald-700/40 rounded-xl p-3 text-xs text-emerald-300">
+                    <strong>Regra Base Rate:</strong> o desconto incide exclusivamente sobre o valor de locação do carro (Base Rate), nunca sobre Franquia Zero, extras, proteções ou taxas de balcão.
+                  </div>
+                </div>
+              </div>
+            )}
+            {form.discountType === "FIXED_VALUE" && (
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm font-bold text-gray-400 block mb-1">
-                    {form.discountType === "PERCENTAGE" ? "Percentual (%)" : "Valor (R$)"}
-                  </label>
+                  <label className="text-sm font-bold text-gray-400 block mb-1">Valor (R$)</label>
                   <input type="number" step="0.01" value={form.discountValue} onChange={e => u("discountValue", e.target.value)}
-                    className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600" placeholder={form.discountType === "PERCENTAGE" ? "10" : "50.00"} />
+                    className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600" placeholder="50.00" />
                 </div>
-                {form.discountType === "PERCENTAGE" && (
-                  <div>
-                    <label className="text-sm font-bold text-gray-400 block mb-1">Desconto máximo (R$)</label>
-                    <input type="number" step="0.01" value={form.maxDiscount} onChange={e => u("maxDiscount", e.target.value)}
-                      className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600" placeholder="300" />
-                  </div>
-                )}
               </div>
             )}
           </>
@@ -307,7 +379,8 @@ export default function NovoCupom() {
                 { label: "Código", value: form.code || "—" },
                 { label: "Nome", value: form.name || "—" },
                 { label: "Tipo", value: couponTypes.find(t => t.value === form.couponType)?.label || form.couponType },
-                { label: "Desconto", value: form.discountType === "FREE" ? "100% Grátis" : form.discountType === "PERCENTAGE" ? `${form.discountValue}%` : `R$ ${form.discountValue}` },
+                { label: "Desconto", value: form.discountType === "FREE" ? "100% Grátis" : form.discountType === "PERCENTAGE" ? `🇧🇷 ${form.nationalDiscountPercent || 0}% Nacional · 🌍 ${form.internationalDiscountPercent || 0}% Internacional` : `R$ ${form.discountValue}` },
+                ...(form.discountType === "PERCENTAGE" ? [{ label: "Tarifa Premium (Internacional)", value: form.requirePremiumForInternational ? "Obrigatória" : "Opcional" }] : []),
                 ...(form.maxDiscount ? [{ label: "Desc. máximo", value: `R$ ${form.maxDiscount}` }] : []),
                 ...(form.minimumOrderValue ? [{ label: "Valor mínimo", value: `R$ ${form.minimumOrderValue}` }] : []),
                 { label: "Usos máx.", value: form.maxUses || "Ilimitado" },

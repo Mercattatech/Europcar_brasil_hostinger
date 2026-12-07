@@ -40,12 +40,20 @@ function ObrigadoContent() {
 
   // Regra on-line (payer ba) × balcão — gravada pelo checkout antes do redirecionamento
   const [paymentSplit, setPaymentSplit] = useState<PaymentSplit | null>(null);
+  const [savedCoupon, setSavedCoupon] = useState<{ code: string; scope?: string; appliedPercent?: number; discountBRL?: number; discountLabel?: string } | null>(null);
   useEffect(() => {
     if (!resNumber) return;
     try {
       const raw = sessionStorage.getItem(`europcar_payment_split_${resNumber}`);
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed?.version === 1) setPaymentSplit(parsed);
+    } catch { /* ignora */ }
+    try {
+      const rawCoupon = sessionStorage.getItem(`europcar_coupon_${resNumber}`);
+      const parsedCoupon = rawCoupon ? JSON.parse(rawCoupon) : null;
+      if (parsedCoupon?.code && Number(parsedCoupon?.discountBRL) > 0) {
+        setSavedCoupon(parsedCoupon);
+      }
     } catch { /* ignora */ }
   }, [resNumber]);
 
@@ -181,6 +189,22 @@ function ObrigadoContent() {
         {paymentSplit && (
           <div className="text-left mb-6" id="obrigado-payment-split">
             <PaymentSplitBlocks split={paymentSplit} onlineTitle="Pago on-line" />
+          </div>
+        )}
+
+        {savedCoupon && !paymentSplit?.coupon && (
+          <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-3 mb-6 text-left flex items-center justify-between gap-2" data-testid="obrigado-coupon-banner">
+            <div>
+              <p className="text-xs font-black text-emerald-900">
+                🎉 Cupom {savedCoupon.code} aplicado com sucesso
+              </p>
+              <p className="text-[11px] text-emerald-800">
+                Desconto de {savedCoupon.appliedPercent || 0}% aplicado exclusivamente sobre o Base Rate.
+              </p>
+            </div>
+            <span className="text-xs font-black text-[#008d36] bg-white border border-emerald-200 rounded-lg px-2.5 py-1 shrink-0 whitespace-nowrap">
+              -R$ {(Number(savedCoupon.discountBRL) || 0).toFixed(2).replace(".", ",")}
+            </span>
           </div>
         )}
 

@@ -30,6 +30,9 @@ export async function POST(req: NextRequest) {
       carPrice,
       // Step 3 data
       selectedExtras,
+      // Coupon metadata (optional)
+      couponCode,
+      couponDiscountBRL,
       // Step 4 data
       paymentMethod,
       // Step 5 data
@@ -108,6 +111,21 @@ export async function POST(req: NextRequest) {
           updateData.userId = `${selectedExtras.customer.name} (${selectedExtras.customer.email || ""})`.trim();
         }
       }
+    }
+
+    // Persiste cupom em selectedExtras JSON em qualquer passo (Steps 1-5) quando informado
+    if (couponCode) {
+      const baseExtras =
+        (updateData.selectedExtras && typeof updateData.selectedExtras === "object" && !Array.isArray(updateData.selectedExtras))
+          ? updateData.selectedExtras
+          : (existing?.selectedExtras && typeof existing.selectedExtras === "object" && !Array.isArray(existing.selectedExtras))
+            ? (existing.selectedExtras as any)
+            : {};
+      updateData.selectedExtras = {
+        ...baseExtras,
+        couponCode: String(couponCode).toUpperCase().trim(),
+        ...(couponDiscountBRL !== undefined ? { couponDiscountBRL: Number(couponDiscountBRL) || 0 } : {}),
+      };
     }
 
     // Step 4: Checkout
