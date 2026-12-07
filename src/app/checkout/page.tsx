@@ -1823,7 +1823,7 @@ export default function CheckoutPage() {
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-bold text-gray-700">
-                      {documentType === "CPF" ? "CPF" : "Passaporte (Estrangeiro)"}
+                      {documentType === "CPF" ? "CPF" : "Passaporte"}
                     </label>
                     <div className="inline-flex rounded border border-gray-200 bg-gray-50 p-0.5 text-[11px]">
                       <button
@@ -1831,14 +1831,14 @@ export default function CheckoutPage() {
                         onClick={() => handleDocumentTypeChange("CPF")}
                         className={`px-2 py-0.5 rounded font-bold transition-colors ${documentType === "CPF" ? "bg-[#008d36] text-white" : "text-gray-600 hover:text-gray-900"}`}
                       >
-                        CPF
+                        Brasileiro
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDocumentTypeChange("PASSPORT")}
                         className={`px-2 py-0.5 rounded font-bold transition-colors ${documentType === "PASSPORT" ? "bg-[#008d36] text-white" : "text-gray-600 hover:text-gray-900"}`}
                       >
-                        Passaporte
+                        Estrangeiro
                       </button>
                     </div>
                   </div>

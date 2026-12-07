@@ -261,6 +261,60 @@ const OPTIONAL_EXTRA_CODES = new Set([
   'STHW', 'SPTHW'
 ]);
 
+export function isSnowChainsCharge(
+  input: { chrgTy?: string; auxK?: string; code?: string; originalDesc?: string; descr?: string; name?: string } | null | undefined,
+): boolean {
+  if (!input) return false;
+  const chrgTy = String(input.chrgTy || '').trim().toUpperCase();
+  const aux = String(input.auxK || input.code || '').trim().toUpperCase();
+  const desc = String(input.originalDesc || input.descr || input.name || '').trim();
+  if (chrgTy === '00700') return true;
+  if (aux === 'SNOW-IT' || aux === 'WINT' || aux === 'SNO' || aux === 'SNC' || aux === 'CHN' || aux.includes('SNOW')) {
+    return true;
+  }
+  if (/snow\s*-?\s*chains?/i.test(desc) || /correntes?\s*(de|para)\s*neve/i.test(desc) || /catene\s*(da|per)\s*neve/i.test(desc)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractMandatorySnowChainsFromInsurances(
+  includedInsurances: any[] | null | undefined,
+): { code: string; descr: string; priceBRL: number; priceLocal: number } | null {
+  if (!Array.isArray(includedInsurances)) return null;
+  for (const ins of includedInsurances) {
+    const a = ins?.$ || ins;
+    if (!a || String(a.type || '').trim().toUpperCase() !== 'M') continue;
+    if (!isSnowChainsCharge(a)) continue;
+    const priceBRL = round2(parseFloat(String(a.rentalPriceInBookingCurrencyAI || a.priceInBookingCurrency || '0')) || 0);
+    const priceLocal = round2(parseFloat(String(a.rentalPriceAI || a.price || '0')) || 0);
+    if (priceBRL <= 0 && priceLocal <= 0) continue;
+    return {
+      code: String(a.code || 'SNOW-IT').trim().toUpperCase(),
+      descr: String(a.descr || 'Snow chains Italy').trim(),
+      priceBRL,
+      priceLocal,
+    };
+  }
+  return null;
+}
+
+export function computeEtoTotalWithMargin(
+  rawLocal: number,
+  rawBRL: number,
+  marginPercent: number,
+  snowLocal = 0,
+  snowBRL = 0,
+): { totalLocal: number; totalBRL: number } {
+  const factor = 1 + (marginPercent || 0) / 100;
+  const taxableLocal = Math.max(0, (rawLocal || 0) - (snowLocal || 0));
+  const taxableBRL = Math.max(0, (rawBRL || 0) - (snowBRL || 0));
+  return {
+    totalLocal: round2(taxableLocal * factor + (snowLocal || 0)),
+    totalBRL: round2(taxableBRL * factor + (snowBRL || 0)),
+  };
+}
+
 /**
  * Identifica se uma linha de cobrança do XRS é um EXTRA ADICIONADO opcional
  * (equipamentos como cadeira de bebê, GPS, condutor adicional, ou proteções opcionais adicionadas).
@@ -389,12 +443,17 @@ export function computePaymentSplit(reservationNode: any, options: PaymentSplitO
   const includedKeys = new Set<string>();
   let onlineSumBRL = 0, onlineSumLocal = 0, counterSumBRL = 0, counterSumLocal = 0;
   let hasOnline = false, hasCounter = false;
+  let counterVatPct = 0;
 
   for (const raw of rawLines) {
     const a = attrsOf(raw);
     const payerAttrs = attrsOf(raw?.payer);
     const side: PaymentSide = hasBusinessAccount(payerAttrs) ? 'online' : 'counter';
     const chrgTy = String(a.chrgTy || '');
+    if (side === 'counter' && chrgTy === '00028') {
+      const pct = num(a.chrgPct);
+      if (pct > 0 && pct <= 100) counterVatPct = pct;
+    }
     const auxK = String(a.auxK || '').toUpperCase();
     const originalDesc = String(a.chrgTyDesc || '').trim();
     const { label, mapped } = translateChargeDesc(originalDesc);
@@ -661,13 +720,41 @@ export function computePaymentSplit(reservationNode: any, options: PaymentSplitO
     totalExtraNetLocal = options.knownExtrasLocal;
   }
 
-  // Custo líquido do pacote base do veículo (sem extras adicionados)
-  const baseNetBRL = Math.max(0, round2((totalRateEstimateBRL ?? netTotalBRL) - totalExtraNetBRL));
-  const baseNetLocal = Math.max(0, round2((totalRateEstimateLocal ?? netTotalLocal) - totalExtraNetLocal));
+  // Itens obrigatórios locais de inverno no balcão (ex: SNOW-IT / WINT) são repassados sem margem comercial (0%)
+  const counterSnowLines = (counter?.lines || []).filter((l) => isSnowChainsCharge(l));
+  let snowNoMarkupBRL = 0;
+  let snowNoMarkupLocal = 0;
+  if (counter && counterSnowLines.length > 0) {
+    const snowPreVatBRL = round2(counterSnowLines.reduce((s, l) => s + l.priceBRL, 0));
+    const snowPreVatLocal = round2(counterSnowLines.reduce((s, l) => s + l.priceLocal, 0));
+    const counterVatLines = counter.lines.filter((l) => l.chrgTy === '00028');
+    const counterVatBRL = round2(counterVatLines.reduce((s, l) => s + l.priceBRL, 0));
+    const counterVatLocal = round2(counterVatLines.reduce((s, l) => s + l.priceLocal, 0));
+    const counterBaseNonVatLines = counter.lines.filter((l) => l.chrgTy !== '00028' && !isExtraLine(l));
 
-  // Balcão base (taxas obrigatórias locais do carro, ex: aeroporto e snow chains na Itália)
-  const baseCounterBRL = Math.max(0, round2((counter?.netSubtotalBRL ?? 0) - counterExtraNetBRL));
-  const baseCounterLocal = Math.max(0, round2((counter?.netSubtotalLocal ?? 0) - counterExtraNetLocal));
+    if (counterBaseNonVatLines.length === counterSnowLines.length) {
+      snowNoMarkupBRL = round2(Math.min(counter.netSubtotalBRL, snowPreVatBRL + counterVatBRL));
+      snowNoMarkupLocal = round2(Math.min(counter.netSubtotalLocal, snowPreVatLocal + counterVatLocal));
+    } else if (counterVatPct > 0) {
+      snowNoMarkupBRL = round2(Math.min(counter.netSubtotalBRL, snowPreVatBRL + counterVatBRL, snowPreVatBRL * (1 + counterVatPct / 100)));
+      snowNoMarkupLocal = round2(Math.min(counter.netSubtotalLocal, snowPreVatLocal + counterVatLocal, snowPreVatLocal * (1 + counterVatPct / 100)));
+    } else {
+      const baseNonVatBRL = counterBaseNonVatLines.reduce((s, l) => s + l.priceBRL, 0);
+      const baseNonVatLocal = counterBaseNonVatLines.reduce((s, l) => s + l.priceLocal, 0);
+      const snowVatBRL = baseNonVatBRL > 0 ? round2(counterVatBRL * (snowPreVatBRL / baseNonVatBRL)) : 0;
+      const snowVatLocal = baseNonVatLocal > 0 ? round2(counterVatLocal * (snowPreVatLocal / baseNonVatLocal)) : 0;
+      snowNoMarkupBRL = round2(Math.min(counter.netSubtotalBRL, snowPreVatBRL + snowVatBRL));
+      snowNoMarkupLocal = round2(Math.min(counter.netSubtotalLocal, snowPreVatLocal + snowVatLocal));
+    }
+  }
+
+  // Custo líquido do pacote base do veículo (sem extras adicionados e sem snow chains repassado sem margem)
+  const baseNetBRL = Math.max(0, round2((totalRateEstimateBRL ?? netTotalBRL) - totalExtraNetBRL - snowNoMarkupBRL));
+  const baseNetLocal = Math.max(0, round2((totalRateEstimateLocal ?? netTotalLocal) - totalExtraNetLocal - snowNoMarkupLocal));
+
+  // Balcão base (taxas obrigatórias locais do carro, sem snow chains repassado sem margem)
+  const baseCounterBRL = Math.max(0, round2((counter?.netSubtotalBRL ?? 0) - counterExtraNetBRL - snowNoMarkupBRL));
+  const baseCounterLocal = Math.max(0, round2((counter?.netSubtotalLocal ?? 0) - counterExtraNetLocal - snowNoMarkupLocal));
 
   // On-line base líquido
   const baseOnlineNetBRL = Math.max(0, round2((online?.netSubtotalBRL ?? 0) - onlineExtraNetBRL));

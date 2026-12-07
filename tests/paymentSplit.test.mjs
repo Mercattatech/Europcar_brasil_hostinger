@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { parseStringPromise } from 'xml2js';
 import {
   computePaymentSplit,
+  computeEtoTotalWithMargin,
+  extractMandatorySnowChainsFromInsurances,
   formatBRL,
   formatMoney,
   formatBRLWithLocal,
@@ -192,11 +194,13 @@ test('1208543518 — markup (margem ETO) preserva total do pacote (netTotal * ma
   assert.equal(split.totalMatches, true);
 });
 
-test('Milão Linate (LINT01) — confere 100% com o portal B2B Europcar Tour Operator', async () => {
+test('Milão Linate (LINT01) — Snow Chains obrigatórias no balcão recebem 0% de margem comercial', async () => {
   // Simula o XML da cotação de Milão Linate (CDMR - KIA Stonic)
   // Total Líquido XRS: 64,84 EUR / 415,78 BRL
   // Balcão (Driver): Snow Chains 24,00 EUR (153,88 BRL) + Airport 1,39 EUR (8,91 BRL) + VAT 5,59 EUR (35,86 BRL) = 30,98 EUR / 198,65 BRL
   // Online (BA): Diárias 27,76 EUR (177,98 BRL) + VAT 6,10 EUR (39,14 BRL) = 33,86 EUR / 217,12 BRL
+  // Regra Opção 2: Snow Chains + VAT proporcional no balcão (29,28 EUR / 187,78 BRL) entram com 0% de markup;
+  // margem de 25% incide apenas sobre o restante do pacote base (35,56 EUR / 228,00 BRL -> 44,45 EUR / 285,00 BRL).
   const xmlMilao = buildXml({
     resNumber: '1208999999',
     totalBRL: '415.78',
@@ -215,24 +219,24 @@ test('Milão Linate (LINT01) — confere 100% com o portal B2B Europcar Tour Ope
   const split = computePaymentSplit(await reservationOf(xmlMilao), { onlineMarkupPercent: 25, logger: null });
 
   assert.ok(split);
-  // Total pacote garantido: 64,84 EUR * 1.25 = 81,05 EUR / 415,78 BRL * 1.25 = 519,72 BRL
-  assert.equal(split.totalLocal, 81.05);
-  assert.equal(split.totalBRL, 519.72);
+  // Total pacote: base tributável * 1,25 + Snow Chains (0% markup) = 73,73 EUR / 472,78 BRL
+  assert.equal(split.totalLocal, 73.73);
+  assert.equal(split.totalBRL, 472.78);
 
   // A pagar no balcão na chegada (garantido): 30,98 EUR / 198,65 BRL
   assert.equal(split.counter.subtotalLocal, 30.98);
   assert.equal(split.counter.subtotalBRL, 198.65);
 
-  // A pagar ao Tour Operator online: 81,05 - 30,98 = 50,07 EUR / 519,72 - 198,65 = 321,07 BRL
-  assert.equal(split.online.subtotalLocal, 50.07);
-  assert.equal(split.online.subtotalBRL, 321.07);
+  // A pagar ao Tour Operator online: 73,73 - 30,98 = 42,75 EUR / 472,78 - 198,65 = 274,13 BRL
+  assert.equal(split.online.subtotalLocal, 42.75);
+  assert.equal(split.online.subtotalBRL, 274.13);
 
   // Soma das linhas bate rigorosamente com o subtotal
   const onlineLinesSum = Math.round(split.online.lines.reduce((s, l) => s + l.priceBRL, 0) * 100) / 100;
-  assert.equal(onlineLinesSum, 321.07);
+  assert.equal(onlineLinesSum, 274.13);
 });
 
-test('Milão Linate (LINT01) com Franquia Zero — total fecha rigorosamente em R$ 722,00 (112,63 EUR)', async () => {
+test('Milão Linate (LINT01) com Franquia Zero — 0% de margem em Snow Chains e total em R$ 675,06 (105,31 EUR)', async () => {
   // Simula a cotação real de Milão Linate com Fiat Panda (MDMR) e Franquia Zero (CID 56935495)
   // Total Líquido XRS: 90,10 EUR / 577,60 BRL
   // Balcão (Driver): Snow Chains 24,00 EUR (153,88 BRL) + Airport 1,39 EUR (8,91 BRL) + VAT 5,59 EUR (35,86 BRL) = 30,98 EUR / 198,65 BRL
@@ -255,17 +259,17 @@ test('Milão Linate (LINT01) com Franquia Zero — total fecha rigorosamente em 
   const splitZero = computePaymentSplit(await reservationOf(xmlMilaoZero), { onlineMarkupPercent: 25, isZeroExcess: true, logger: null });
 
   assert.ok(splitZero);
-  // Total pacote garantido com 25% de margem: 577,60 * 1,25 = 722,00 BRL / 90,10 * 1,25 = 112,63 EUR
-  assert.equal(splitZero.totalBRL, 722);
-  assert.equal(splitZero.totalLocal, 112.63);
+  // Total pacote com 25% sobre base tributável e 0% sobre Snow Chains: 675,06 BRL / 105,31 EUR
+  assert.equal(splitZero.totalBRL, 675.06);
+  assert.equal(splitZero.totalLocal, 105.31);
 
   // A pagar no balcão na chegada (Snow chains obrigatório + aeroporto): 198,65 BRL / 30,98 EUR
   assert.equal(splitZero.counter.subtotalBRL, 198.65);
   assert.equal(splitZero.counter.subtotalLocal, 30.98);
 
-  // A pagar online ao Tour Operator: 722,00 - 198,65 = 523,35 BRL / 112,63 - 30,98 = 81,65 EUR
-  assert.equal(splitZero.online.subtotalBRL, 523.35);
-  assert.equal(splitZero.online.subtotalLocal, 81.65);
+  // A pagar online ao Tour Operator: 675,06 - 198,65 = 476,41 BRL / 105,31 - 30,98 = 74,33 EUR
+  assert.equal(splitZero.online.subtotalBRL, 476.41);
+  assert.equal(splitZero.online.subtotalLocal, 74.33);
 });
 
 test('Extras adicionados (equipamentos e proteções) NUNCA recebem markup comercial', async () => {
@@ -292,15 +296,15 @@ test('Extras adicionados (equipamentos e proteções) NUNCA recebem markup comer
   });
 
   assert.ok(splitEquip);
-  // O online NÃO deve ser inflado pelo equipamento no balcão (continua 321,07 BRL / 50,07 EUR)
-  assert.equal(splitEquip.online.subtotalLocal, 50.07);
-  assert.equal(splitEquip.online.subtotalBRL, 321.07);
+  // O online NÃO deve ser inflado pelo equipamento no balcão (continua 274,13 BRL / 42,75 EUR)
+  assert.equal(splitEquip.online.subtotalLocal, 42.75);
+  assert.equal(splitEquip.online.subtotalBRL, 274.13);
   // O balcão deve ter o balcão base (198,65) + equipamento facial sem margem (320,00) = 518,65
   assert.equal(splitEquip.counter.subtotalBRL, 518.65);
   assert.equal(splitEquip.counter.subtotalLocal, 80.98);
-  // Total da reserva = 519,72 (carro) + 320,00 (cadeira) = 839,72 BRL (131,05 EUR)
-  assert.equal(splitEquip.totalBRL, 839.72);
-  assert.equal(splitEquip.totalLocal, 131.05);
+  // Total da reserva = 472,78 (carro) + 320,00 (cadeira) = 792,78 BRL (123,73 EUR)
+  assert.equal(splitEquip.totalBRL, 792.78);
+  assert.equal(splitEquip.totalLocal, 123.73);
 
   // Cenário 2: Proteção opcional (WWI - Vidros e Pneus) adicionada no pagamento on-line
   const xmlWithWWI = buildXml({
@@ -328,17 +332,100 @@ test('Extras adicionados (equipamentos e proteções) NUNCA recebem markup comer
   // O balcão permanece exatamente o mesmo (198,65 BRL / 30,98 EUR)
   assert.equal(splitWWI.counter.subtotalLocal, 30.98);
   assert.equal(splitWWI.counter.subtotalBRL, 198.65);
-  // O on-line deve ser o online base (321,07) + WWI sem markup (93,47) = 414,54 BRL (64,65 EUR)
-  assert.equal(splitWWI.online.subtotalBRL, 414.54);
-  assert.equal(splitWWI.online.subtotalLocal, 64.65);
+  // O on-line deve ser o online base (274,13) + WWI sem markup (93,47) = 367,60 BRL (57,33 EUR)
+  assert.equal(splitWWI.online.subtotalBRL, 367.60);
+  assert.equal(splitWWI.online.subtotalLocal, 57.33);
   // A linha específica do WWI no detalhamento on-line NUNCA recebe markup (permanece 93,47 BRL)
   const wwiLine = splitWWI.online.lines.find((l) => l.auxK === 'WWI');
   assert.ok(wwiLine);
   assert.equal(wwiLine.priceBRL, 93.47);
   assert.equal(wwiLine.priceLocal, 14.58);
-  // Total da reserva = 519,72 (carro) + 93.47 (WWI sem markup) = 613,19 BRL (95,63 EUR)
-  assert.equal(splitWWI.totalBRL, 613.19);
-  assert.equal(splitWWI.totalLocal, 95.63);
+  // Total da reserva = 472,78 (carro) + 93.47 (WWI sem markup) = 566,25 BRL (88,31 EUR)
+  assert.equal(splitWWI.totalBRL, 566.25);
+  assert.equal(splitWWI.totalLocal, 88.31);
+});
+
+test('MXPT01 (XRS real) — Opção 2: SNOW-IT com 0% de margem e paridade entre Passo 2, Passo 3 e Checkout', async () => {
+  // Payload real retornado pelo XRS para MXPT01 (EDMR, 15-20/12/2026) no CID ETO 56935466
+  const xmlMxptEto = `<?xml version="1.0" encoding="UTF-8"?>
+<message>
+  <serviceResponse returnCode="OK">
+    <reservation resNumber="1209990001" carCategory="EDMR">
+      <quote areTaxesIncluded="Y" bookingCurrencyOfTotalRateEstimate="BRL" currency="EUR" isPrepaid="Y" rentingCurrencyOfTotalRateEstimate="EUR" totalRateEstimate="94.55" totalRateEstimateInBookingCurrency="592.87" totalRateEstimateInRentingCurrency="94.55">
+        <insuranceList>
+          <insurance code="CDW" type="I" price="0.00" priceInBookingCurrency="0.00" />
+          <insurance code="SNOW-IT" type="M" price="4.80" priceInBookingCurrency="30.10" rentalPriceAI="29.28" rentalPriceInBookingCurrencyAI="183.60" />
+        </insuranceList>
+        <chargeList>
+          <chargeLine act="AS" chrgTy="00001" chrgTyDesc="Basic Rental" price="50.95" priceInBookingCurrency="319.48"><payer ba="73675595" /></chargeLine>
+          <chargeLine act="AS" chrgTy="00024" auxK="8" chrgPct="5.00" chrgTyDesc="AIRPORT SURCHARGE" price="2.55" priceInBookingCurrency="15.99"><payer ba="73675595" /></chargeLine>
+          <chargeLine act="AS" chrgTy="00028" auxK="73675595" chrgPct="22.00" chrgTyDesc="VAT" price="11.77" priceInBookingCurrency="73.80"><payer ba="73675595" /></chargeLine>
+          <chargeLine act="AS" chrgTy="00700" auxK="SNOW-IT" chrgTyDesc="SNOW CHAINS ITALY" price="24.00" priceInBookingCurrency="150.49"><payer dvrName="Driver" /></chargeLine>
+          <chargeLine act="AS" chrgTy="00028" chrgPct="22.00" chrgTyDesc="VAT" price="5.28" priceInBookingCurrency="33.11"><payer dvrName="Driver" /></chargeLine>
+        </chargeList>
+        <payerList>
+          <payer ba="73675595" dueToPayInBookingCurrency="409.27" dueToPayInRentingCurrency="65.27" />
+          <payer dvrName="Driver" dueToPayInBookingCurrency="183.60" dueToPayInRentingCurrency="29.28" />
+        </payerList>
+      </quote>
+    </reservation>
+  </serviceResponse>
+</message>`;
+
+  const splitEto = computePaymentSplit(await reservationOf(xmlMxptEto), { onlineMarkupPercent: 25, logger: null });
+  assert.ok(splitEto);
+  assert.equal(splitEto.online.subtotalBRL, 511.59);
+  assert.equal(splitEto.online.subtotalLocal, 81.59);
+  assert.equal(splitEto.counter.subtotalBRL, 183.60);
+  assert.equal(splitEto.counter.subtotalLocal, 29.28);
+  assert.equal(splitEto.totalBRL, 695.19);
+  assert.equal(splitEto.totalLocal, 110.87);
+
+  // Passo 2 (getMultipleRates) fecha ao centavo com o Checkout (computePaymentSplit)
+  const step2Eto = computeEtoTotalWithMargin(94.55, 592.87, 25, 29.28, 183.60);
+  assert.equal(step2Eto.totalBRL, 695.19);
+  assert.equal(step2Eto.totalLocal, 110.87);
+
+  // CID Franquia Zero 56935495 (margem IT 60% apenas sobre carro+proteção, 0% sobre SNOW-IT)
+  const xmlMxptZero = xmlMxptEto
+    .replace('totalRateEstimate="94.55" totalRateEstimateInBookingCurrency="592.87" totalRateEstimateInRentingCurrency="94.55"',
+      'totalRateEstimate="113.19" totalRateEstimateInBookingCurrency="709.75" totalRateEstimateInRentingCurrency="113.19"')
+    .replace('price="50.95" priceInBookingCurrency="319.48"', 'price="65.50" priceInBookingCurrency="410.71"')
+    .replace('price="2.55" priceInBookingCurrency="15.99"', 'price="3.28" priceInBookingCurrency="20.57"')
+    .replace('price="11.77" priceInBookingCurrency="73.80"', 'price="15.13" priceInBookingCurrency="94.87"')
+    .replace(/73675595/g, '73804373')
+    .replace('dueToPayInBookingCurrency="409.27" dueToPayInRentingCurrency="65.27"',
+      'dueToPayInBookingCurrency="526.15" dueToPayInRentingCurrency="83.91"');
+
+  const splitZero = computePaymentSplit(await reservationOf(xmlMxptZero), { onlineMarkupPercent: 60, isZeroExcess: true, logger: null });
+  assert.ok(splitZero);
+  assert.equal(splitZero.online.subtotalBRL, 841.84);
+  assert.equal(splitZero.online.subtotalLocal, 134.26);
+  assert.equal(splitZero.counter.subtotalBRL, 183.60);
+  assert.equal(splitZero.counter.subtotalLocal, 29.28);
+  assert.equal(splitZero.totalBRL, 1025.44);
+  assert.equal(splitZero.totalLocal, 163.54);
+
+  const step3Zero = computeEtoTotalWithMargin(113.19, 709.75, 60, 29.28, 183.60);
+  assert.equal(step3Zero.totalBRL, 1025.44);
+  assert.equal(step3Zero.totalLocal, 163.54);
+
+  // Detecção seletiva: apenas SNOW-IT com type="M" dispara equiparação
+  assert.deepEqual(
+    extractMandatorySnowChainsFromInsurances([
+      { code: 'CDW', type: 'I', rentalPriceAI: '0.00', rentalPriceInBookingCurrencyAI: '0.00' },
+      { code: 'SNOW-IT', type: 'M', rentalPriceAI: '29.28', rentalPriceInBookingCurrencyAI: '183.60', descr: 'Snow chains Italy' },
+    ]),
+    { code: 'SNOW-IT', descr: 'Snow chains Italy', priceBRL: 183.60, priceLocal: 29.28 },
+  );
+  assert.equal(
+    extractMandatorySnowChainsFromInsurances([
+      { code: 'CDW', type: 'I', rentalPriceAI: '0.00', rentalPriceInBookingCurrencyAI: '0.00' },
+      { code: 'SNO', type: 'O', rentalPriceAI: '29.28', rentalPriceInBookingCurrencyAI: '183.60' },
+    ]),
+    null,
+  );
+  assert.equal(extractMandatorySnowChainsFromInsurances([]), null);
 });
 
 test('Lisboa (LIST01) com Condutor Adicional — total confere com o Passo 3 (336,27 BRL) sem inflar para 376,89 BRL', async () => {

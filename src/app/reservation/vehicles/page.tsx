@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import LoginModal from "@/components/auth/LoginModal";
 import { LanguageSelector, useLanguage } from "@/lib/i18n/LanguageContext";
 import { parsePayerList, type PayerSplit } from "@/lib/europcar/parsePayerList";
+import { computeEtoTotalWithMargin, extractMandatorySnowChainsFromInsurances, round2 } from "@/lib/europcar/paymentSplit";
 import { DEFAULT_POA_CID, SECONDARY_POA_CID } from "@/lib/europcar/xrsClient";
 import { calculateRentalDays, formatRentalDays } from "@/lib/europcar/rentalDuration";
 
@@ -130,7 +131,7 @@ function EquipmentVisual({ code, icon }: { code: string; icon?: string }) {
       </svg>
     );
   }
-  if (c === 'SNO' || c === 'CHN') {
+  if (c === 'SNO' || c === 'CHN' || c === 'SNC' || c === 'SNOW-IT' || c.includes('SNOW')) {
     return (
       <svg className="w-10 h-10" viewBox="0 0 48 48" fill="none">
         <circle cx="24" cy="24" r="20" fill="#1F2937" />
@@ -976,6 +977,56 @@ function VehiclesContent() {
       setRatesEquipment(mergedEquipment);
       console.log(`[fetchCars] Equipment from getMultipleRates: ${mergedEquipment.length} items`);
 
+      // Parse ETO rates (may fail for some stations)
+      let etoRates: any[] = [];
+      if (etoRatesRes) {
+        try {
+          const etoRatesData = await etoRatesRes.json();
+          etoRates = parseRates(etoRatesData, catDetailsMap).rates;
+        } catch { /* ETO unavailable for this station */ }
+      }
+
+      // Parse ETO Zero Excess rates
+      let etoZeroRates: any[] = [];
+      if (etoZeroRatesRes) {
+        try {
+          const etoZeroRatesData = await etoZeroRatesRes.json();
+          etoZeroRates = parseRates(etoZeroRatesData, catDetailsMap).rates;
+        } catch { /* ETO Zero unavailable */ }
+      }
+
+      const buildSnowMandatoryItem = (snow: { code: string; descr: string; priceBRL: number; priceLocal: number }) => ({
+        code: snow.code,
+        name: 'Correntes para neve (obrigatório)',
+        icon: '❄️',
+        descr: snow.descr || 'Snow chains Italy',
+        description: 'Item obrigatório por regulamentação de inverno nesta estação. Já incluso no valor total.',
+        priceBRL: snow.priceBRL,
+        priceLocal: snow.priceLocal,
+        type: 'M',
+        isMandatory: true,
+      });
+
+      const attachMandatorySnowFromEto = (rates: any[]) => {
+        for (const rate of rates) {
+          const snow = extractMandatorySnowChainsFromInsurances(rate.includedInsurances);
+          if (!snow) continue;
+          rate.mandatorySnowBRL = snow.priceBRL;
+          rate.mandatorySnowLocal = snow.priceLocal;
+          const existing = Array.isArray(rate.mandatoryEquipmentList) ? rate.mandatoryEquipmentList : [];
+          if (!existing.some((m: any) => isSnowChainsItem(m))) {
+            rate.mandatoryEquipmentList = [...existing, buildSnowMandatoryItem(snow)];
+          }
+        }
+      };
+
+      attachMandatorySnowFromEto(etoRates);
+      attachMandatorySnowFromEto(etoZeroRates);
+
+      const stationEtoSnow = etoRates
+        .map((r: any) => extractMandatorySnowChainsFromInsurances(r.includedInsurances))
+        .find(Boolean) || null;
+
       // ── Incorpora itens mandatórios de equipamento (ex: Correntes de neve na Itália) na tarifa POA ──
       const mandatoryEquipmentItems = mergedEquipment
         // Respeita a XRS: só entra o que vier marcado como mandatório (type="M"). Opcional ("O") nunca é somado.
@@ -1023,22 +1074,27 @@ function VehiclesContent() {
         }
       }
 
-      // Parse ETO rates (may fail for some stations)
-      let etoRates: any[] = [];
-      if (etoRatesRes) {
-        try {
-          const etoRatesData = await etoRatesRes.json();
-          etoRates = parseRates(etoRatesData, catDetailsMap).rates;
-        } catch { /* ETO unavailable for this station */ }
-      }
+      // Quando a XRS exigir SNOW-IT (type="M") na tarifa ETO da mesma estação/datas e omitir na POA,
+      // equipara a tarifa POA (Pagar no Balcão) com o valor exato da XRS para comparação justa com Pagar Agora.
+      for (const car of poaRates) {
+        const alreadyHasSnow =
+          (car.includedInsurances || []).some((i: any) => isSnowChainsItem(i) && (i.type === 'M' || i.type === 'I')) ||
+          (car.mandatoryEquipmentList || []).some((m: any) => isSnowChainsItem(m));
+        if (alreadyHasSnow) continue;
 
-      // Parse ETO Zero Excess rates
-      let etoZeroRates: any[] = [];
-      if (etoZeroRatesRes) {
-        try {
-          const etoZeroRatesData = await etoZeroRatesRes.json();
-          etoZeroRates = parseRates(etoZeroRatesData, catDetailsMap).rates;
-        } catch { /* ETO Zero unavailable */ }
+        const etoMatch = etoRates.find((e: any) => e.carCategoryCode === car.carCategoryCode);
+        const snowMand = extractMandatorySnowChainsFromInsurances(etoMatch?.includedInsurances) || stationEtoSnow;
+        if (!snowMand || (snowMand.priceBRL <= 0 && snowMand.priceLocal <= 0)) continue;
+
+        const curLocal = parseFloat(car.totalRateEstimate || '0');
+        const curBRL = parseFloat(car.totalRateEstimateInBookingCurrency || '0');
+        car.baseRateEstimate = car.baseRateEstimate || curLocal.toFixed(2);
+        car.baseRateEstimateInBookingCurrency = car.baseRateEstimateInBookingCurrency || curBRL.toFixed(2);
+        car.mandatoryEquipmentBRL = round2((parseFloat(car.mandatoryEquipmentBRL || '0') || 0) + snowMand.priceBRL);
+        car.mandatoryEquipmentLocal = round2((parseFloat(car.mandatoryEquipmentLocal || '0') || 0) + snowMand.priceLocal);
+        car.mandatoryEquipmentList = [...(car.mandatoryEquipmentList || []), buildSnowMandatoryItem(snowMand)];
+        car.totalRateEstimate = (curLocal + snowMand.priceLocal).toFixed(2);
+        car.totalRateEstimateInBookingCurrency = (curBRL + snowMand.priceBRL).toFixed(2);
       }
 
       if (poaRates.length === 0) {
@@ -2424,13 +2480,24 @@ function VehiclesContent() {
                     const etoCar = etoCars.find(e => e.carCategoryCode === code);
                     const totalPriceETO_raw = etoCar ? parseFloat(etoCar.totalRateEstimate || 0) : 0;
                     const totalBRL_ETO_raw = etoCar ? parseFloat(etoCar.totalRateEstimateInBookingCurrency || 0) : 0;
-                    // Apply admin margin to ETO
-                    const totalPriceETO = totalPriceETO_raw * (1 + etoMargin / 100);
-                    const totalBRL_ETO = totalBRL_ETO_raw * (1 + etoMargin / 100);
+                    // Apply admin margin to ETO (0% markup on mandatory snow chains paid at counter)
+                    const etoWithMargin = computeEtoTotalWithMargin(
+                      totalPriceETO_raw,
+                      totalBRL_ETO_raw,
+                      etoMargin,
+                      etoCar?.mandatorySnowLocal || 0,
+                      etoCar?.mandatorySnowBRL || 0,
+                    );
+                    const totalPriceETO = etoWithMargin.totalLocal;
+                    const totalBRL_ETO = etoWithMargin.totalBRL;
                     const isBrazil = stationCountry === 'BR' || !stationCountry || pickupStation.toUpperCase().startsWith('BR');
                     const hasETO = !isBrazil && etoMarginReady && etoCar && totalPriceETO_raw > 0;
                     // Calculate discount % ETO vs POA
                     const discountPct = hasETO && totalPricePOA > 0 ? Math.round((1 - totalPriceETO / totalPricePOA) * 100) : 0;
+
+                    const cardMandatoryItems = (car.mandatoryEquipmentList && car.mandatoryEquipmentList.length > 0)
+                      ? car.mandatoryEquipmentList
+                      : (etoCar?.mandatoryEquipmentList || []);
 
                     const dailyBRL_POA = totalBRL_POA > 0 ? totalBRL_POA / bookingDurationDays : 0;
                     const dailyPOA = totalPricePOA > 0 ? totalPricePOA / bookingDurationDays : 0;
@@ -2558,16 +2625,20 @@ function VehiclesContent() {
                               </div>
                               {!isBrazil && (
                               <div className="text-[#008d36] flex items-center gap-2 text-sm font-bold">
-                                <svg className="w-[16px] h-[16px] text-[#008d36]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                <svg className="w-[16px] h-[16px] text-[#008d36] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7"/></svg>
                                 Proteção básica incluída
                               </div>
                               )}
-                              {(car.mandatoryEquipmentList || []).length > 0 && (
-                              <div className="text-blue-700 flex items-center gap-2 text-sm font-bold">
-                                <span>{(car.mandatoryEquipmentList || []).some((m: any) => isSnowChainsItem(m)) ? '❄️' : '✅'}</span>
-                                <span>Equipamento obrigatório incluso</span>
-                              </div>
-                              )}
+                              {cardMandatoryItems.map((m: any, mIdx: number) => (
+                                <div key={`card-mand-${m.code || mIdx}`} className="text-[#008d36] flex items-center gap-2 text-sm font-bold">
+                                  <svg className="w-[16px] h-[16px] text-[#008d36] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                  <span>
+                                    {isSnowChainsItem(m)
+                                      ? 'Correntes para neve obrigatórias incluídas'
+                                      : `${m.name || m.descr || m.code} (obrigatório incluído)`}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
                           </div>
 
@@ -2652,7 +2723,16 @@ function VehiclesContent() {
                                     return (
                                       <button
                                         onClick={() => {
-                                          const merged = { ...car, ...etoCar, totalRateEstimate: totalPriceETO.toFixed(2), totalRateEstimateInBookingCurrency: totalBRL_ETO.toFixed(2), optionalInsurances: car.optionalInsurances, imageUrl: car.imageUrl, _etoCID: '56935466' };
+                                          const merged = {
+                                            ...car,
+                                            ...etoCar,
+                                            totalRateEstimate: totalPriceETO.toFixed(2),
+                                            totalRateEstimateInBookingCurrency: totalBRL_ETO.toFixed(2),
+                                            optionalInsurances: car.optionalInsurances,
+                                            mandatoryEquipmentList: etoCar?.mandatoryEquipmentList?.length ? etoCar.mandatoryEquipmentList : car.mandatoryEquipmentList,
+                                            imageUrl: car.imageUrl,
+                                            _etoCID: '56935466',
+                                          };
                                           handleSelectCarWithOnRequestCheck(merged, 'ETO');
                                         }}
                                         className="w-full mt-4 bg-[#008d36] hover:bg-[#007530] text-white font-black py-3 px-4 rounded text-base transition-colors"
@@ -3022,15 +3102,21 @@ function VehiclesContent() {
                           const originalCar = cars.find(c => c.carCategoryCode === selectedCar?.carCategoryCode);
                           const originalEtoCar = etoCars.find(c => c.carCategoryCode === selectedCar?.carCategoryCode);
                           if (originalCar && originalEtoCar) {
-                            const totalPriceETO = parseFloat(originalEtoCar.totalRateEstimate || "0") * (1 + etoMargin / 100);
-                            const totalBRL_ETO = parseFloat(originalEtoCar.totalRateEstimateInBookingCurrency || "0") * (1 + etoMargin / 100);
+                            const resetTotals = computeEtoTotalWithMargin(
+                              parseFloat(originalEtoCar.totalRateEstimate || "0"),
+                              parseFloat(originalEtoCar.totalRateEstimateInBookingCurrency || "0"),
+                              etoMargin,
+                              originalEtoCar.mandatorySnowLocal || 0,
+                              originalEtoCar.mandatorySnowBRL || 0,
+                            );
                             setSelectedCar((prev: any) => ({
                               ...prev,
                               ...originalCar,
                               ...originalEtoCar,
-                              totalRateEstimate: totalPriceETO.toFixed(2),
-                              totalRateEstimateInBookingCurrency: totalBRL_ETO.toFixed(2),
+                              totalRateEstimate: resetTotals.totalLocal.toFixed(2),
+                              totalRateEstimateInBookingCurrency: resetTotals.totalBRL.toFixed(2),
                               optionalInsurances: originalCar.optionalInsurances,
+                              mandatoryEquipmentList: originalEtoCar?.mandatoryEquipmentList?.length ? originalEtoCar.mandatoryEquipmentList : originalCar.mandatoryEquipmentList,
                               imageUrl: prev.imageUrl,
                               _etoCID: '56935466'
                             }));
@@ -3056,6 +3142,11 @@ function VehiclesContent() {
                     if (extrasSearchCfg.disabledProtections.includes('ZERO_EXCESS')) return null;
                     const originalCar = cars.find(c => c.carCategoryCode === code);
                     const originalEtoCar = etoCars.find(e => e.carCategoryCode === code);
+                    const baseSnowLocal = originalEtoCar?.mandatorySnowLocal || 0;
+                    const baseSnowBRL = originalEtoCar?.mandatorySnowBRL || 0;
+                    const zeroSnowLocal = etoZeroCar?.mandatorySnowLocal || 0;
+                    const zeroSnowBRL = etoZeroCar?.mandatorySnowBRL || 0;
+
                     const zeroTotal_raw = parseFloat(etoZeroCar.totalRateEstimate || 0);
                     const baseTotal_raw = originalEtoCar ? parseFloat(originalEtoCar.totalRateEstimate || 0) : (parseFloat(selectedCar?.totalRateEstimate || 0) / (1 + (etoMargin || 0) / 100));
                     const rawUpgradeCost = Math.max(0, zeroTotal_raw - baseTotal_raw);
@@ -3071,13 +3162,16 @@ function VehiclesContent() {
 
                     const currency = selectedCar?.currency || 'EUR';
 
-                    // Preço base ETO (sem Franquia Zero) calculado de forma pura/determinística
-                    const baseTotal = originalEtoCar
-                      ? parseFloat(originalEtoCar.totalRateEstimate || 0) * (1 + (etoMargin || 0) / 100)
+                    // Preço base ETO (sem Franquia Zero), mantendo 0% de margem sobre SNOW-IT obrigatório no balcão
+                    const baseWithMargin = originalEtoCar
+                      ? computeEtoTotalWithMargin(baseTotal_raw, baseBRL_raw, etoMargin || 0, baseSnowLocal, baseSnowBRL)
+                      : null;
+                    const baseTotal = baseWithMargin
+                      ? baseWithMargin.totalLocal
                       : (zeroExcessUpgrade ? Math.max(0, parseFloat(selectedCar?.totalRateEstimate || 0) - upgradeCost) : parseFloat(selectedCar?.totalRateEstimate || 0));
 
-                    const baseBRL = originalEtoCar
-                      ? parseFloat(originalEtoCar.totalRateEstimateInBookingCurrency || 0) * (1 + (etoMargin || 0) / 100)
+                    const baseBRL = baseWithMargin
+                      ? baseWithMargin.totalBRL
                       : (zeroExcessUpgrade ? Math.max(0, parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || 0) - upgradeBRL) : parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || 0));
 
                     // Preço com Franquia Zero: sempre base + upgrade fixo (nunca acumula)
@@ -3085,33 +3179,36 @@ function VehiclesContent() {
                     let zeroBRL = baseBRL + upgradeBRL;
 
                     // ── Paridade com o Checkout quando há itens mandatórios (ex: Correntes de neve na Itália) ──
-                    // No checkout, computePaymentSplit cobra o pacote ETO = total NET da cotação XRS (veículo +
-                    // Franquia Zero + itens obrigatórios locais) × (1 + margem). Ex.: Milão 577,60 × 1,25 = 722,00.
-                    // O getMultipleRates não traz os itens obrigatórios no total, então somamos aqui o valor real
-                    // deles (linha da cotação XRS quando existir; senão o preço do equipmentList) e aplicamos a
-                    // MESMA margem que o checkout usa para Franquia Zero.
+                    // No checkout, computePaymentSplit aplica 0% de margem comercial sobre o SNOW-IT mandatório no balcão
+                    // e incide margem apenas sobre o pacote do veículo + Franquia Zero.
                     {
-                      let mandBRL = 0;
-                      let mandLocal = 0;
+                      let extraMandBRL = 0;
+                      let extraMandLocal = 0;
                       for (const m of mandatoryItemsForDisplay) {
+                        // Evita dupla contagem quando SNOW-IT já está embutido em etoZeroCar.totalRateEstimate
+                        if (isSnowChainsItem(m) && (zeroSnowBRL > 0 || zeroSnowLocal > 0)) continue;
                         const q = (quoteInsurances || []).find((i: any) =>
                           (isSnowChainsItem(m) && isSnowChainsItem(i)) || String(i.code || '').toUpperCase() === String(m.code || '').toUpperCase()
                         );
                         const qBRL = q ? (parseFloat(q.priceInBookingCurrency) || parseFloat(q.rentalPriceInBookingCurrencyAI) || 0) : 0;
                         const qLocal = q ? (parseFloat(q.price) || parseFloat(q.rentalPriceAI) || 0) : 0;
-                        mandBRL += qBRL > 0 ? qBRL : (parseFloat(m.priceBRL) || 0);
-                        mandLocal += qLocal > 0 ? qLocal : (parseFloat(m.priceLocal) || 0);
+                        extraMandBRL += qBRL > 0 ? qBRL : (parseFloat(m.priceBRL) || 0);
+                        extraMandLocal += qLocal > 0 ? qLocal : (parseFloat(m.priceLocal) || 0);
                       }
-                      // Sempre igual ao checkout: pacote Franquia Zero (NET XRS + obrigatórios) × margem da Franquia Zero
                       if (zeroBRL_raw > 0 || zeroTotal_raw > 0) {
-                        const zeroMarkup = 1 + ((zeroExcessMargin > 0 ? zeroExcessMargin : (etoMargin || 0)) / 100);
-                        const pkgBRL = Math.round((zeroBRL_raw + mandBRL) * zeroMarkup * 100) / 100;
-                        const pkgLocal = Math.round((zeroTotal_raw + mandLocal) * zeroMarkup * 100) / 100;
-                        if (pkgBRL > baseBRL && pkgLocal > baseTotal) {
-                          zeroBRL = pkgBRL;
-                          zeroTotal = pkgLocal;
-                          upgradeBRL = Math.round((zeroBRL - baseBRL) * 100) / 100;
-                          upgradeCost = Math.round((zeroTotal - baseTotal) * 100) / 100;
+                        const zeroMarkupPct = zeroExcessMargin > 0 ? zeroExcessMargin : (etoMargin || 0);
+                        const pkg = computeEtoTotalWithMargin(
+                          zeroTotal_raw + extraMandLocal,
+                          zeroBRL_raw + extraMandBRL,
+                          zeroMarkupPct,
+                          zeroSnowLocal,
+                          zeroSnowBRL,
+                        );
+                        if (pkg.totalBRL > baseBRL && pkg.totalLocal > baseTotal) {
+                          zeroBRL = pkg.totalBRL;
+                          zeroTotal = pkg.totalLocal;
+                          upgradeBRL = round2(zeroBRL - baseBRL);
+                          upgradeCost = round2(zeroTotal - baseTotal);
                         }
                       }
                     }
@@ -3144,6 +3241,7 @@ function VehiclesContent() {
                                       totalRateEstimate: baseTotal.toFixed(2),
                                       totalRateEstimateInBookingCurrency: baseBRL.toFixed(2),
                                       optionalInsurances: originalCar?.optionalInsurances || prev?.optionalInsurances,
+                                      mandatoryEquipmentList: originalEtoCar?.mandatoryEquipmentList?.length ? originalEtoCar.mandatoryEquipmentList : (originalCar?.mandatoryEquipmentList || prev?.mandatoryEquipmentList),
                                       imageUrl: prev?.imageUrl,
                                       _etoCID: '56935466'
                                     }));
@@ -3155,6 +3253,7 @@ function VehiclesContent() {
                                       totalRateEstimate: zeroTotal.toFixed(2),
                                       totalRateEstimateInBookingCurrency: zeroBRL.toFixed(2),
                                       optionalInsurances: prev?.optionalInsurances,
+                                      mandatoryEquipmentList: etoZeroCar?.mandatoryEquipmentList?.length ? etoZeroCar.mandatoryEquipmentList : (originalCar?.mandatoryEquipmentList || prev?.mandatoryEquipmentList),
                                       imageUrl: prev?.imageUrl,
                                       _etoCID: '56935495'
                                     }));
