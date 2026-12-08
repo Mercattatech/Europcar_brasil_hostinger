@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import {
+  readPartnerCommissionOverrides,
+  savePartnerCommissionOverride,
+  mergePartnerCommissionFields,
+} from '@/lib/coupon/ensureCouponColumns';
 import crypto from 'crypto';
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +43,7 @@ export async function GET(req: Request) {
   });
 
   // Agregar receita e comissão por parceiro
+  const partnerOverrides = await readPartnerCommissionOverrides();
   const enriched = await Promise.all(partners.map(async (p) => {
     const agg = await prisma.couponUsage.aggregate({
       where: { partnerId: p.id, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
@@ -53,7 +59,7 @@ export async function GET(req: Request) {
     });
 
     return {
-      ...p,
+      ...mergePartnerCommissionFields(p, partnerOverrides),
       stats: {
         coupons: p._count.coupons,
         sales: p._count.couponUsages,
@@ -90,6 +96,16 @@ export async function POST(req: Request) {
     // Gerar referral token único
     const referralToken = crypto.randomUUID() + '-' + crypto.randomBytes(8).toString('hex');
 
+    const parseOptFloat = (v: any) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = parseFloat(String(v));
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const natComm = parseOptFloat(body.nationalCommissionValue);
+    const intlComm = parseOptFloat(body.internationalCommissionValue);
+    const legacyComm = parseOptFloat(body.commissionValue);
+    const effectiveCommValue = intlComm ?? natComm ?? legacyComm;
+
     const partner = await prisma.partner.create({
       data: {
         name: body.name,
@@ -119,7 +135,7 @@ export async function POST(req: Request) {
         bankHolderDoc: body.bankHolderDoc || null,
         commissionEnabled: body.commissionEnabled || false,
         commissionType: body.commissionType || null,
-        commissionValue: body.commissionValue ? parseFloat(body.commissionValue) : null,
+        commissionValue: effectiveCommValue,
         commissionBase: body.commissionBase || 'PAID',
         commissionReleaseDelayDays: body.commissionReleaseDelayDays ? parseInt(body.commissionReleaseDelayDays) : 7,
         referralToken,
@@ -127,7 +143,21 @@ export async function POST(req: Request) {
       },
     });
 
-    return NextResponse.json(partner, { status: 201 });
+    if (natComm != null || intlComm != null) {
+      await savePartnerCommissionOverride(partner.id, {
+        nationalCommissionValue: natComm,
+        internationalCommissionValue: intlComm,
+      });
+    }
+
+    return NextResponse.json(
+      {
+        ...partner,
+        nationalCommissionValue: natComm,
+        internationalCommissionValue: intlComm,
+      },
+      { status: 201 }
+    );
   } catch (err: any) {
     console.error('[POST /api/partners] Erro:', err);
     return NextResponse.json({ error: err.message }, { status: 500 });

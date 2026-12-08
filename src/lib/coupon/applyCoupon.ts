@@ -13,9 +13,13 @@ import {
   COUPON_USAGE_LEGACY_SELECT,
   readCouponDualOverrides,
   mergeCouponDualFields,
+  readPartnerCommissionOverrides,
+  mergePartnerCommissionFields,
+  resolvePartnerCommissionValue,
+  insertCouponUsageLegacy,
 } from './ensureCouponColumns';
 import { validateCoupon, ValidateCouponResult } from './validateCoupon';
-import type { CouponScope } from './couponPricing';
+import { resolveStationScope, type CouponScope } from './couponPricing';
 
 export interface ApplyCouponInput {
   code: string;
@@ -111,7 +115,13 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
   }
 
   const coupon = validation.coupon!;
-  const partner = validation.partner || coupon.partner || null;
+  const rawPartner = validation.partner || coupon.partner || null;
+  const partner = rawPartner
+    ? mergePartnerCommissionFields(rawPartner, await readPartnerCommissionOverrides())
+    : null;
+  const effectiveScope: CouponScope =
+    validation.scope || scope || resolveStationScope(stationCountry, pickupStation);
+  const partnerCommValue = resolvePartnerCommissionValue(partner, effectiveScope);
   const effectiveDiscount =
     typeof discountAmountOverride === 'number' && discountAmountOverride >= 0
       ? Math.round(Math.min(discountAmountOverride, orderValue) * 100) / 100
@@ -136,18 +146,18 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
         select: { id: true },
       });
 
-      // Calcular comissão
+      // Calcular comissão conforme escopo (Brasil vs Internacional)
       let commissionAmount = 0;
-      if (partner?.commissionEnabled && partner.commissionValue) {
+      if (partner?.commissionEnabled && partnerCommValue > 0) {
         const base = partner.commissionBase === 'GROSS' ? orderValue
           : partner.commissionBase === 'NET' ? effectiveFinalValue
           : partner.commissionBase === 'PAID' ? effectiveFinalValue
-          : partner.commissionValue; // FIXED
+          : partnerCommValue; // FIXED
 
         if (partner.commissionType === 'PERCENTAGE') {
-          commissionAmount = Math.round(base * (partner.commissionValue / 100) * 100) / 100;
+          commissionAmount = Math.round(base * (partnerCommValue / 100) * 100) / 100;
         } else {
-          commissionAmount = partner.commissionValue;
+          commissionAmount = Math.round(partnerCommValue * 100) / 100;
         }
       }
 
@@ -174,11 +184,13 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
         usageData.premiumTariffApplied = Boolean(isPremiumTariff);
       }
 
-      // Criar CouponUsage com snapshot completo
-      const usage = await tx.couponUsage.create({
-        data: usageData,
-        select: { id: true },
-      });
+      // Criar CouponUsage com snapshot completo (fallback SQL legado se colunas novas ainda não existem)
+      const usage = caps.hasUsageDualColumns
+        ? await tx.couponUsage.create({
+            data: usageData,
+            select: { id: true },
+          })
+        : await insertCouponUsageLegacy(tx, usageData);
 
       // Criar comissão se aplicável
       let commissionRecord = null;

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import prisma from '@/lib/prisma';
 
@@ -15,6 +16,12 @@ export interface CouponDualOverride {
 }
 
 export const COUPON_DUAL_OVERRIDES_KEY = 'COUPON_DUAL_SCOPE_OVERRIDES';
+export const PARTNER_DUAL_COMMISSION_KEY = 'PARTNER_DUAL_COMMISSION_OVERRIDES';
+
+export interface PartnerDualCommissionOverride {
+  nationalCommissionValue?: number | null;
+  internationalCommissionValue?: number | null;
+}
 
 export const COUPON_LEGACY_SELECT = {
   id: true,
@@ -301,4 +308,192 @@ export function mergeCouponDualFields<T extends Record<string, any>>(
     requirePremiumForInternational: reqPrem,
     applyOnlyToBaseRate: baseOnly,
   };
+}
+
+export async function readPartnerCommissionOverrides(): Promise<
+  Record<string, PartnerDualCommissionOverride>
+> {
+  try {
+    const block = await prisma.contentBlock.findUnique({
+      where: { key: PARTNER_DUAL_COMMISSION_KEY },
+    });
+    if (!block?.value_ptBR) return {};
+    const parsed = JSON.parse(block.value_ptBR);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, PartnerDualCommissionOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function savePartnerCommissionOverride(
+  partnerId: string,
+  data: PartnerDualCommissionOverride
+): Promise<void> {
+  if (!partnerId) return;
+  try {
+    const current = await readPartnerCommissionOverrides();
+    const prev = current[partnerId] || {};
+    const nextMap: Record<string, PartnerDualCommissionOverride> = {
+      ...current,
+      [partnerId]: {
+        nationalCommissionValue:
+          data.nationalCommissionValue !== undefined
+            ? data.nationalCommissionValue
+            : (prev.nationalCommissionValue ?? null),
+        internationalCommissionValue:
+          data.internationalCommissionValue !== undefined
+            ? data.internationalCommissionValue
+            : (prev.internationalCommissionValue ?? null),
+      },
+    };
+    const serialized = JSON.stringify(nextMap);
+    await prisma.contentBlock.upsert({
+      where: { key: PARTNER_DUAL_COMMISSION_KEY },
+      update: { value_ptBR: serialized },
+      create: { key: PARTNER_DUAL_COMMISSION_KEY, value_ptBR: serialized },
+    });
+  } catch (err: any) {
+    console.warn('[PartnerCommission] Aviso ao gravar override em ContentBlock:', err?.message);
+  }
+}
+
+export async function deletePartnerCommissionOverride(partnerId: string): Promise<void> {
+  if (!partnerId) return;
+  try {
+    const current = await readPartnerCommissionOverrides();
+    if (!current[partnerId]) return;
+    const nextMap = { ...current };
+    delete nextMap[partnerId];
+    const serialized = JSON.stringify(nextMap);
+    await prisma.contentBlock.upsert({
+      where: { key: PARTNER_DUAL_COMMISSION_KEY },
+      update: { value_ptBR: serialized },
+      create: { key: PARTNER_DUAL_COMMISSION_KEY, value_ptBR: serialized },
+    });
+  } catch { /* non-fatal */ }
+}
+
+export function mergePartnerCommissionFields<T extends Record<string, any>>(
+  partner: T,
+  overrides: Record<string, PartnerDualCommissionOverride>
+): T & {
+  nationalCommissionValue: number | null;
+  internationalCommissionValue: number | null;
+} {
+  const ov = (partner?.id && overrides?.[partner.id]) || undefined;
+  return {
+    ...partner,
+    nationalCommissionValue:
+      ov?.nationalCommissionValue !== undefined ? ov.nationalCommissionValue : null,
+    internationalCommissionValue:
+      ov?.internationalCommissionValue !== undefined ? ov.internationalCommissionValue : null,
+  };
+}
+
+export function resolvePartnerCommissionValue(
+  partner: any,
+  scope?: 'NATIONAL' | 'INTERNATIONAL' | string | null
+): number {
+  if (!partner) return 0;
+  const hasDual =
+    partner.nationalCommissionValue != null || partner.internationalCommissionValue != null;
+  if (hasDual) {
+    if (String(scope || '').toUpperCase() === 'NATIONAL') {
+      return Math.max(0, Number(partner.nationalCommissionValue) || 0);
+    }
+    return Math.max(0, Number(partner.internationalCommissionValue) || 0);
+  }
+  return Math.max(0, Number(partner.commissionValue) || 0);
+}
+
+/**
+ * Insere em "Coupon" usando exclusivamente as 27 colunas originais via SQL parametrizado.
+ * Evita que o Prisma Client injete colunas novas com @default(...) no INSERT quando a tabela em produção ainda não recebeu a migration.
+ */
+export async function insertCouponLegacy(data: Record<string, any>): Promise<any> {
+  const id = `cpn_${crypto.randomBytes(12).toString('hex')}`;
+  const now = new Date();
+  await prisma.$executeRaw`
+    INSERT INTO "Coupon" (
+      "id", "code", "name", "description", "couponType", "discountType",
+      "discountValue", "maxDiscount", "minimumOrderValue", "stackable",
+      "allowedCategories", "excludedCategories", "startsAt", "expiresAt",
+      "hasExpiration", "maxUses", "maxUsesPerCustomer", "maxUsesPerDay",
+      "maxUsesPerMonth", "currentUses", "status", "partnerId", "campaign",
+      "requiresApproval", "createdBy", "createdAt", "updatedAt"
+    ) VALUES (
+      ${id},
+      ${String(data.code)},
+      ${String(data.name || data.code)},
+      ${data.description ?? null},
+      ${String(data.couponType || 'PROMOTIONAL')},
+      ${String(data.discountType || 'PERCENTAGE')},
+      ${data.discountValue ?? null},
+      ${data.maxDiscount ?? null},
+      ${data.minimumOrderValue ?? null},
+      ${Boolean(data.stackable)},
+      ${data.allowedCategories ?? null},
+      ${data.excludedCategories ?? null},
+      ${data.startsAt ?? null},
+      ${data.expiresAt ?? null},
+      ${Boolean(data.hasExpiration)},
+      ${data.maxUses ?? null},
+      ${data.maxUsesPerCustomer ?? 1},
+      ${data.maxUsesPerDay ?? null},
+      ${data.maxUsesPerMonth ?? null},
+      ${Number(data.currentUses ?? 0)},
+      ${String(data.status || 'DRAFT')},
+      ${data.partnerId ?? null},
+      ${data.campaign ?? null},
+      ${Boolean(data.requiresApproval)},
+      ${data.createdBy ?? null},
+      ${now},
+      ${now}
+    )
+  `;
+  return prisma.coupon.findUnique({
+    where: { id },
+    select: { ...COUPON_LEGACY_SELECT, partner: true },
+  });
+}
+
+/**
+ * Insere em "CouponUsage" usando exclusivamente as 16 colunas originais via SQL parametrizado.
+ * Evita que o Prisma Client injete "premiumTariffApplied" (@default(false)) no INSERT quando a coluna ainda não existe no banco.
+ */
+export async function insertCouponUsageLegacy(
+  client: Pick<PrismaClient, '$executeRaw'>,
+  data: Record<string, any>
+): Promise<{ id: string }> {
+  const id = `cuse_${crypto.randomBytes(12).toString('hex')}`;
+  const usedAt = data.usedAt instanceof Date ? data.usedAt : new Date();
+  await client.$executeRaw`
+    INSERT INTO "CouponUsage" (
+      "id", "couponId", "partnerId", "reservationId", "resNumber",
+      "couponCodeSnapshot", "discountTypeSnapshot", "discountValueSnapshot",
+      "originalValue", "discountAmount", "finalValue",
+      "customerEmail", "customerNamePartial", "commissionAmount",
+      "status", "usedAt"
+    ) VALUES (
+      ${id},
+      ${String(data.couponId)},
+      ${data.partnerId ?? null},
+      ${data.reservationId ?? null},
+      ${data.resNumber ?? null},
+      ${String(data.couponCodeSnapshot)},
+      ${data.discountTypeSnapshot ?? null},
+      ${data.discountValueSnapshot ?? null},
+      ${Number(data.originalValue ?? 0)},
+      ${Number(data.discountAmount ?? 0)},
+      ${Number(data.finalValue ?? 0)},
+      ${data.customerEmail ?? null},
+      ${data.customerNamePartial ?? null},
+      ${data.commissionAmount ?? 0},
+      ${String(data.status || 'CONFIRMED')},
+      ${usedAt}
+    )
+  `;
+  return { id };
 }

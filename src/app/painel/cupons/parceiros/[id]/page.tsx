@@ -55,6 +55,14 @@ function DetalheParceiroContent() {
       commissionEnabled: Boolean(d.commissionEnabled),
       commissionType: d.commissionType || "PERCENTAGE",
       commissionValue: d.commissionValue != null ? String(d.commissionValue) : "",
+      nationalCommissionValue:
+        d.nationalCommissionValue != null
+          ? String(d.nationalCommissionValue)
+          : (d.internationalCommissionValue == null && d.commissionValue != null ? String(d.commissionValue) : ""),
+      internationalCommissionValue:
+        d.internationalCommissionValue != null
+          ? String(d.internationalCommissionValue)
+          : (d.nationalCommissionValue == null && d.commissionValue != null ? String(d.commissionValue) : ""),
       commissionBase: d.commissionBase || "PAID",
       commissionReleaseDelayDays: d.commissionReleaseDelayDays != null ? String(d.commissionReleaseDelayDays) : "7",
     });
@@ -229,29 +237,41 @@ function DetalheParceiroContent() {
               <span className="text-sm font-bold text-white">Habilitar Comissionamento por Venda</span>
             </label>
             {form.commissionEnabled && (
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-gray-800/50 rounded-xl p-4">
-                <div>
-                  <label className="text-xs font-bold text-gray-400 block mb-1">Tipo</label>
-                  <select value={form.commissionType} onChange={e => setForm({ ...form, commissionType: e.target.value })} className={inputCls}>
-                    <option value="PERCENTAGE">Percentual (%)</option>
-                    <option value="FIXED">Valor Fixo (R$)</option>
-                  </select>
+              <div className="space-y-3 bg-gray-800/50 rounded-xl p-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-green-400 block mb-1">
+                      🇧🇷 Comissão Nacional ({form.commissionType === "PERCENTAGE" ? "%" : "R$"})
+                    </label>
+                    <input type="number" step="0.01" min="0" value={form.nationalCommissionValue} onChange={e => setForm({ ...form, nationalCommissionValue: e.target.value })} className={inputCls} placeholder="Ex: 5" />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-blue-400 block mb-1">
+                      🌍 Comissão Internacional ({form.commissionType === "PERCENTAGE" ? "%" : "R$"})
+                    </label>
+                    <input type="number" step="0.01" min="0" value={form.internationalCommissionValue} onChange={e => setForm({ ...form, internationalCommissionValue: e.target.value })} className={inputCls} placeholder="Ex: 8" />
+                  </div>
                 </div>
-                <div>
-                  <label className="text-xs font-bold text-gray-400 block mb-1">Valor ({form.commissionType === "PERCENTAGE" ? "%" : "R$"})</label>
-                  <input type="number" step="0.01" min="0" value={form.commissionValue} onChange={e => setForm({ ...form, commissionValue: e.target.value })} className={inputCls} placeholder="Ex: 5" />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-gray-400 block mb-1">Base de Cálculo</label>
-                  <select value={form.commissionBase} onChange={e => setForm({ ...form, commissionBase: e.target.value })} className={inputCls}>
-                    <option value="PAID">Valor Final Pago</option>
-                    <option value="GROSS">Valor Bruto (Original)</option>
-                    <option value="NET">Valor Líquido</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-gray-400 block mb-1">Liberação (dias)</label>
-                  <input type="number" min="0" value={form.commissionReleaseDelayDays} onChange={e => setForm({ ...form, commissionReleaseDelayDays: e.target.value })} className={inputCls} />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-gray-400 block mb-1">Tipo</label>
+                    <select value={form.commissionType} onChange={e => setForm({ ...form, commissionType: e.target.value })} className={inputCls}>
+                      <option value="PERCENTAGE">Percentual (%)</option>
+                      <option value="FIXED">Valor Fixo (R$)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-gray-400 block mb-1">Base de Cálculo</label>
+                    <select value={form.commissionBase} onChange={e => setForm({ ...form, commissionBase: e.target.value })} className={inputCls}>
+                      <option value="PAID">Valor Final Pago</option>
+                      <option value="GROSS">Valor Bruto (Original)</option>
+                      <option value="NET">Valor Líquido</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-gray-400 block mb-1">Liberação (dias)</label>
+                    <input type="number" min="0" value={form.commissionReleaseDelayDays} onChange={e => setForm({ ...form, commissionReleaseDelayDays: e.target.value })} className={inputCls} />
+                  </div>
                 </div>
               </div>
             )}
@@ -367,9 +387,30 @@ function DetalheParceiroContent() {
             </div>
           </div>
           {partner.commissionEnabled ? (
-            <div className="text-sm text-gray-400">
-              <p>Comissão: <span className="text-white font-bold">{partner.commissionType === "PERCENTAGE" ? `${partner.commissionValue}%` : fmtBRL(partner.commissionValue || 0)}</span></p>
-              <p>Base: <span className="text-white">{partner.commissionBase}</span> · Liberação: <span className="text-white">{partner.commissionReleaseDelayDays || 7} dias</span></p>
+            <div className="bg-emerald-950/35 border border-emerald-800/60 rounded-xl p-3.5 text-sm text-gray-300 space-y-1.5">
+              {(partner.nationalCommissionValue != null || partner.internationalCommissionValue != null) ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="bg-gray-900/80 rounded-lg p-2.5 border border-gray-800">
+                    <span className="text-[11px] text-gray-400 block">🇧🇷 Comissão Nacional</span>
+                    <span className="text-base font-black text-green-400">
+                      {partner.commissionType === "PERCENTAGE"
+                        ? `${partner.nationalCommissionValue ?? 0}%`
+                        : fmtBRL(partner.nationalCommissionValue || 0)}
+                    </span>
+                  </div>
+                  <div className="bg-gray-900/80 rounded-lg p-2.5 border border-gray-800">
+                    <span className="text-[11px] text-gray-400 block">🌍 Comissão Internacional</span>
+                    <span className="text-base font-black text-blue-400">
+                      {partner.commissionType === "PERCENTAGE"
+                        ? `${partner.internationalCommissionValue ?? 0}%`
+                        : fmtBRL(partner.internationalCommissionValue || 0)}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p>Comissão: <span className="text-white font-bold">{partner.commissionType === "PERCENTAGE" ? `${partner.commissionValue || 0}%` : fmtBRL(partner.commissionValue || 0)}</span></p>
+              )}
+              <p className="text-xs text-gray-400">Base: <span className="text-white">{partner.commissionBase}</span> · Liberação: <span className="text-white">{partner.commissionReleaseDelayDays || 7} dias</span></p>
             </div>
           ) : (
             <p className="text-xs text-amber-400">Comissionamento desativado. Clique em "Editar Parceiro / Comissão" para ativar.</p>

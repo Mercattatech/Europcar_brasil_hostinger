@@ -5,6 +5,10 @@ import {
   ensureCouponColumns,
   COUPON_LEGACY_SELECT,
   COUPON_USAGE_LEGACY_SELECT,
+  readPartnerCommissionOverrides,
+  mergePartnerCommissionFields,
+  resolvePartnerCommissionValue,
+  insertCouponUsageLegacy,
 } from '@/lib/coupon/ensureCouponColumns';
 import { resolveStationScope } from '@/lib/coupon/couponPricing';
 export const dynamic = 'force-dynamic';
@@ -18,16 +22,13 @@ function maskName(name: string): string {
 }
 
 function calcPartnerCommission(
-  partner: {
-    commissionEnabled: boolean;
-    commissionType: string | null;
-    commissionValue: number | null;
-    commissionBase: string | null;
-  } | null,
+  partner: any,
   originalValue: number,
-  finalValue: number
+  finalValue: number,
+  scope?: string | null
 ): number {
-  if (!partner?.commissionEnabled || !partner.commissionValue || partner.commissionValue <= 0) {
+  const rateVal = resolvePartnerCommissionValue(partner, scope);
+  if (!partner?.commissionEnabled || rateVal <= 0) {
     return 0;
   }
   const base =
@@ -35,12 +36,12 @@ function calcPartnerCommission(
       ? originalValue
       : partner.commissionBase === 'NET' || partner.commissionBase === 'PAID'
         ? finalValue
-        : partner.commissionValue;
+        : rateVal;
 
   if (partner.commissionType === 'PERCENTAGE') {
-    return Math.round(base * (partner.commissionValue / 100) * 100) / 100;
+    return Math.round(base * (rateVal / 100) * 100) / 100;
   }
-  return Math.round(partner.commissionValue * 100) / 100;
+  return Math.round(rateVal * 100) / 100;
 }
 
 // POST /api/coupons/sync-usages — Retrocompatível: sincroniza vendas de cupons e comissões faltantes a partir de LocalReservation
@@ -51,6 +52,7 @@ export async function POST() {
 
   try {
     const caps = await ensureCouponColumns();
+    const partnerOverrides = await readPartnerCommissionOverrides();
 
     // 1. Carregar reservas locais que mencionam couponData
     const candidateReservations = await prisma.$queryRaw<
@@ -113,12 +115,15 @@ export async function POST() {
         select: { ...COUPON_USAGE_LEGACY_SELECT, commissions: true },
       });
 
+      const scope =
+        couponData?.scope ||
+        resolveStationScope(booking?.stationCountry, booking?.pickupStation);
+
       if (!existingUsage) {
-        const partner = coupon.partner || null;
-        const commAmt = calcPartnerCommission(partner, originalValue, finalValue);
-        const scope =
-          couponData?.scope ||
-          resolveStationScope(booking?.stationCountry, booking?.pickupStation);
+        const partner = coupon.partner
+          ? mergePartnerCommissionFields(coupon.partner, partnerOverrides)
+          : null;
+        const commAmt = calcPartnerCommission(partner, originalValue, finalValue, scope);
         const customerName = `${parsed?.nome || ''} ${parsed?.sobrenome || ''}`.trim();
 
         const usageData: any = {
@@ -147,10 +152,12 @@ export async function POST() {
         }
 
         await prisma.$transaction(async (tx) => {
-          const usage = await tx.couponUsage.create({
-            data: usageData,
-            select: { id: true },
-          });
+          const usage = caps.hasUsageDualColumns
+            ? await tx.couponUsage.create({
+                data: usageData,
+                select: { id: true },
+              })
+            : await insertCouponUsageLegacy(tx, usageData);
 
           await tx.coupon.update({
             where: { id: coupon.id },
@@ -179,13 +186,14 @@ export async function POST() {
         });
       } else if (coupon.partner?.commissionEnabled) {
         // Caso o cupom tenha sido vinculado ao parceiro depois da venda, gera comissão faltante
-        const partner = coupon.partner;
+        const partner = mergePartnerCommissionFields(coupon.partner, partnerOverrides);
         const hasCommission = (existingUsage.commissions || []).length > 0;
         if (!hasCommission) {
           const commAmt = calcPartnerCommission(
             partner,
             existingUsage.originalValue || originalValue,
-            existingUsage.finalValue || finalValue
+            existingUsage.finalValue || finalValue,
+            existingUsage.scopeSnapshot || scope
           );
           if (commAmt > 0) {
             const releaseDelay = partner.commissionReleaseDelayDays || 7;
@@ -233,9 +241,10 @@ export async function POST() {
     });
 
     for (const u of orphanUsages) {
-      const partner = u.coupon?.partner;
-      if (!partner?.commissionEnabled) continue;
-      const commAmt = calcPartnerCommission(partner, u.originalValue, u.finalValue);
+      const rawPartner = u.coupon?.partner;
+      if (!rawPartner?.commissionEnabled) continue;
+      const partner = mergePartnerCommissionFields(rawPartner, partnerOverrides);
+      const commAmt = calcPartnerCommission(partner, u.originalValue, u.finalValue, (u as any).scopeSnapshot);
       if (commAmt <= 0) continue;
 
       const releaseDelay = partner.commissionReleaseDelayDays || 7;

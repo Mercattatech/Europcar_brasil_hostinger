@@ -212,11 +212,19 @@ export default function DetalheCupom() {
               <select value={editPartnerId} onChange={e => setEditPartnerId(e.target.value)}
                 className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-600">
                 <option value="">Sem parceiro vinculado (não gera comissão)</option>
-                {partners.map((p: any) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.type}){p.commissionEnabled ? ` · ${p.commissionType === "PERCENTAGE" ? `${p.commissionValue}%` : fmtBRL(p.commissionValue || 0)}` : " · comissão inativa"}
-                  </option>
-                ))}
+                {partners.map((p: any) => {
+                  const hasDualComm = p.nationalCommissionValue != null || p.internationalCommissionValue != null;
+                  const commText = !p.commissionEnabled
+                    ? " · comissão inativa"
+                    : hasDualComm
+                      ? ` · 🇧🇷 ${p.commissionType === "PERCENTAGE" ? `${p.nationalCommissionValue ?? 0}%` : fmtBRL(p.nationalCommissionValue || 0)} | 🌍 ${p.commissionType === "PERCENTAGE" ? `${p.internationalCommissionValue ?? 0}%` : fmtBRL(p.internationalCommissionValue || 0)}`
+                      : ` · ${p.commissionType === "PERCENTAGE" ? `${p.commissionValue}%` : fmtBRL(p.commissionValue || 0)}`;
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.type}){commText}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             {coupon.partner ? (
@@ -224,7 +232,16 @@ export default function DetalheCupom() {
                 {coupon.partner.commissionEnabled ? (
                   <span>
                     💸 Comissão ativa em <strong>{coupon.partner.name}</strong>:{" "}
-                    <strong>{coupon.partner.commissionType === "PERCENTAGE" ? `${coupon.partner.commissionValue}%` : fmtBRL(coupon.partner.commissionValue || 0)}</strong> ({coupon.partner.commissionBase}).{" "}
+                    {(coupon.partner.nationalCommissionValue != null || coupon.partner.internationalCommissionValue != null) ? (
+                      <strong>
+                        🇧🇷 {coupon.partner.commissionType === "PERCENTAGE" ? `${coupon.partner.nationalCommissionValue ?? 0}%` : fmtBRL(coupon.partner.nationalCommissionValue || 0)}
+                        {" · "}
+                        🌍 {coupon.partner.commissionType === "PERCENTAGE" ? `${coupon.partner.internationalCommissionValue ?? 0}%` : fmtBRL(coupon.partner.internationalCommissionValue || 0)}
+                      </strong>
+                    ) : (
+                      <strong>{coupon.partner.commissionType === "PERCENTAGE" ? `${coupon.partner.commissionValue}%` : fmtBRL(coupon.partner.commissionValue || 0)}</strong>
+                    )}{" "}
+                    ({coupon.partner.commissionBase}).{" "}
                     <Link href={`/painel/cupons/parceiros/${coupon.partner.id}?edit=1`} className="underline font-bold ml-1">Ajustar comissão →</Link>
                   </span>
                 ) : (

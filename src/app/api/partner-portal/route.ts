@@ -13,6 +13,8 @@ import {
   ensureCouponColumns,
   readCouponDualOverrides,
   mergeCouponDualFields,
+  readPartnerCommissionOverrides,
+  mergePartnerCommissionFields,
 } from '@/lib/coupon/ensureCouponColumns';
 
 export const dynamic = 'force-dynamic';
@@ -98,15 +100,22 @@ export async function GET(req: Request) {
     _sum: { amount: true },
   });
 
+  const enrichedPartner = mergePartnerCommissionFields(
+    partner,
+    await readPartnerCommissionOverrides()
+  );
+
   return NextResponse.json({
     partner: {
-      name: partner.name,
-      tradeName: partner.tradeName,
-      type: partner.type,
-      email: partner.email,
-      commissionEnabled: partner.commissionEnabled,
-      commissionType: partner.commissionType,
-      commissionValue: partner.commissionValue,
+      name: enrichedPartner.name,
+      tradeName: enrichedPartner.tradeName,
+      type: enrichedPartner.type,
+      email: enrichedPartner.email,
+      commissionEnabled: enrichedPartner.commissionEnabled,
+      commissionType: enrichedPartner.commissionType,
+      commissionValue: enrichedPartner.commissionValue,
+      nationalCommissionValue: enrichedPartner.nationalCommissionValue,
+      internationalCommissionValue: enrichedPartner.internationalCommissionValue,
     },
     coupons: partner.coupons.map((c: any) => caps.hasCouponDualColumns ? c : mergeCouponDualFields(c, overrides)),
     sales: partner.couponUsages,

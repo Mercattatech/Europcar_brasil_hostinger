@@ -28,7 +28,12 @@ export default function NovoParceiro() {
     instagram: "", tiktok: "", youtube: "", linkedin: "", website: "",
     notes: "",
     bankName: "", bankAgency: "", bankAccount: "", pixKey: "", bankHolder: "", bankHolderDoc: "",
-    commissionEnabled: false, commissionType: "PERCENTAGE", commissionValue: "", commissionBase: "PAID",
+    commissionEnabled: false,
+    commissionType: "PERCENTAGE",
+    commissionValue: "",
+    nationalCommissionValue: "",
+    internationalCommissionValue: "",
+    commissionBase: "PAID",
     commissionReleaseDelayDays: "7",
   });
 
@@ -156,30 +161,58 @@ export default function NovoParceiro() {
           </div>
         </label>
         {form.commissionEnabled && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div>
-              <label className="text-sm font-bold text-gray-400 block mb-1">Tipo</label>
-              <select value={form.commissionType} onChange={e => u("commissionType", e.target.value)} className={inputCls}>
-                <option value="PERCENTAGE">Percentual</option>
-                <option value="FIXED">Valor fixo</option>
-              </select>
+          <div className="space-y-4 bg-gray-800/50 border border-gray-800 rounded-xl p-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="text-sm font-bold text-green-400 block mb-1">
+                  🇧🇷 Comissão Nacional — Brasil ({form.commissionType === "PERCENTAGE" ? "%" : "R$"})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.nationalCommissionValue}
+                  onChange={e => u("nationalCommissionValue", e.target.value)}
+                  className={inputCls}
+                  placeholder={form.commissionType === "PERCENTAGE" ? "Ex: 5" : "Ex: 50"}
+                />
+              </div>
+              <div>
+                <label className="text-sm font-bold text-blue-400 block mb-1">
+                  🌍 Comissão Internacional — Exterior ({form.commissionType === "PERCENTAGE" ? "%" : "R$"})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.internationalCommissionValue}
+                  onChange={e => u("internationalCommissionValue", e.target.value)}
+                  className={inputCls}
+                  placeholder={form.commissionType === "PERCENTAGE" ? "Ex: 8" : "Ex: 80"}
+                />
+              </div>
             </div>
-            <div>
-              <label className="text-sm font-bold text-gray-400 block mb-1">Valor</label>
-              <input type="number" step="0.01" value={form.commissionValue} onChange={e => u("commissionValue", e.target.value)} className={inputCls} placeholder="10" />
-            </div>
-            <div>
-              <label className="text-sm font-bold text-gray-400 block mb-1">Base</label>
-              <select value={form.commissionBase} onChange={e => u("commissionBase", e.target.value)} className={inputCls}>
-                <option value="PAID">Valor pago</option>
-                <option value="GROSS">Valor bruto</option>
-                <option value="NET">Valor líquido</option>
-                <option value="FIXED">Valor fixo</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-sm font-bold text-gray-400 block mb-1">Delay (dias)</label>
-              <input type="number" value={form.commissionReleaseDelayDays} onChange={e => u("commissionReleaseDelayDays", e.target.value)} className={inputCls} placeholder="7" />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="text-sm font-bold text-gray-400 block mb-1">Tipo</label>
+                <select value={form.commissionType} onChange={e => u("commissionType", e.target.value)} className={inputCls}>
+                  <option value="PERCENTAGE">Percentual (%)</option>
+                  <option value="FIXED">Valor fixo (R$)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-sm font-bold text-gray-400 block mb-1">Base</label>
+                <select value={form.commissionBase} onChange={e => u("commissionBase", e.target.value)} className={inputCls}>
+                  <option value="PAID">Valor pago</option>
+                  <option value="GROSS">Valor bruto</option>
+                  <option value="NET">Valor líquido</option>
+                  <option value="FIXED">Valor fixo</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-sm font-bold text-gray-400 block mb-1">Delay (dias)</label>
+                <input type="number" min="0" value={form.commissionReleaseDelayDays} onChange={e => u("commissionReleaseDelayDays", e.target.value)} className={inputCls} placeholder="7" />
+              </div>
             </div>
           </div>
         )}

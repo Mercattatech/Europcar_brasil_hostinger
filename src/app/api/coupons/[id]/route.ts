@@ -10,6 +10,8 @@ import {
   readCouponDualOverrides,
   saveCouponDualOverride,
   mergeCouponDualFields,
+  readPartnerCommissionOverrides,
+  mergePartnerCommissionFields,
 } from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
@@ -70,6 +72,12 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     }
 
     const coupon = caps.hasCouponDualColumns ? rawCoupon : mergeCouponDualFields(rawCoupon, overrides);
+    if (coupon.partner) {
+      coupon.partner = mergePartnerCommissionFields(
+        coupon.partner,
+        await readPartnerCommissionOverrides()
+      );
+    }
 
     // Agregar estatísticas
     const agg = await prisma.couponUsage.aggregate({

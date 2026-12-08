@@ -6,6 +6,10 @@ import {
   ensureCouponColumns,
   COUPON_LEGACY_SELECT,
   COUPON_USAGE_LEGACY_SELECT,
+  readPartnerCommissionOverrides,
+  savePartnerCommissionOverride,
+  deletePartnerCommissionOverride,
+  mergePartnerCommissionFields,
 } from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
@@ -57,7 +61,7 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     });
 
     return NextResponse.json({
-      ...partner,
+      ...mergePartnerCommissionFields(partner, await readPartnerCommissionOverrides()),
       stats: {
         totalCoupons: partner._count.coupons,
         totalSales: partner._count.couponUsages,
@@ -82,6 +86,18 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   try {
     const body = await req.json();
+    const parseOptFloat = (v: any) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = parseFloat(String(v));
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const natComm = body.nationalCommissionValue !== undefined ? parseOptFloat(body.nationalCommissionValue) : undefined;
+    const intlComm = body.internationalCommissionValue !== undefined ? parseOptFloat(body.internationalCommissionValue) : undefined;
+    const syncedLegacy =
+      natComm !== undefined || intlComm !== undefined
+        ? (intlComm ?? natComm ?? (body.commissionValue !== undefined ? parseOptFloat(body.commissionValue) : undefined))
+        : (body.commissionValue !== undefined ? parseOptFloat(body.commissionValue) : undefined);
+
     const updated = await prisma.partner.update({
       where: { id: params.id },
       data: {
@@ -112,19 +128,23 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
         ...(body.bankHolderDoc !== undefined && { bankHolderDoc: body.bankHolderDoc }),
         ...(body.commissionEnabled !== undefined && { commissionEnabled: body.commissionEnabled }),
         ...(body.commissionType !== undefined && { commissionType: body.commissionType }),
-        ...(body.commissionValue !== undefined && {
-          commissionValue:
-            body.commissionValue === '' || body.commissionValue === null
-              ? null
-              : parseFloat(String(body.commissionValue)),
-        }),
+        ...(syncedLegacy !== undefined && { commissionValue: syncedLegacy }),
         ...(body.commissionBase !== undefined && { commissionBase: body.commissionBase }),
         ...(body.commissionReleaseDelayDays !== undefined && { commissionReleaseDelayDays: parseInt(String(body.commissionReleaseDelayDays)) || 7 }),
         ...(body.status !== undefined && { status: body.status }),
       },
     });
 
-    return NextResponse.json(updated);
+    if (natComm !== undefined || intlComm !== undefined) {
+      await savePartnerCommissionOverride(params.id, {
+        ...(natComm !== undefined ? { nationalCommissionValue: natComm } : {}),
+        ...(intlComm !== undefined ? { internationalCommissionValue: intlComm } : {}),
+      });
+    }
+
+    return NextResponse.json(
+      mergePartnerCommissionFields(updated, await readPartnerCommissionOverrides())
+    );
   } catch (err: any) {
     console.error('[PUT /api/partners/[id]] Erro:', err);
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -165,6 +185,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
         where: { id: params.id },
       });
     });
+
+    await deletePartnerCommissionOverride(params.id);
 
     return NextResponse.json({ ok: true, deleted: true });
   } catch (err: any) {

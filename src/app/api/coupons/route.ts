@@ -8,6 +8,7 @@ import {
   readCouponDualOverrides,
   saveCouponDualOverride,
   mergeCouponDualFields,
+  insertCouponLegacy,
 } from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
@@ -157,10 +158,7 @@ export async function POST(req: Request) {
 
     const createdRaw: any = caps.hasCouponDualColumns
       ? await prisma.coupon.create({ data: baseData, include: { partner: true } })
-      : await prisma.coupon.create({
-          data: baseData,
-          select: { ...COUPON_LEGACY_SELECT, partner: true },
-        });
+      : await insertCouponLegacy(baseData);
 
     if (!caps.hasCouponDualColumns || nationalDiscountPercent != null || internationalDiscountPercent != null) {
       await saveCouponDualOverride(createdRaw.id, createdRaw.code, {

@@ -6,6 +6,7 @@ import { cancelXRSReservation, voidCieloPaymentForLocalReservation } from '@/lib
 import { sendTransactionalEmail } from '@/lib/emailService';
 import { sendBookingConfirmation } from '@/lib/email/sendBookingConfirmation';
 import { buildEmailCurrencyVars } from '@/lib/receiptLocales';
+import { ensureCouponColumns, insertCouponLegacy } from '@/lib/coupon/ensureCouponColumns';
 
 export interface AIToolDefinition {
   name: string;
@@ -1421,30 +1422,35 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
       const code = String(args.code || '').trim().toUpperCase();
       if (!code) throw new Error('Código do cupom é obrigatório.');
 
+      const caps = await ensureCouponColumns();
       const existing = await prisma.coupon.findUnique({ where: { code }, select: { id: true } });
       if (existing) {
         return { sucesso: false, mensagem: `O cupom com código "${code}" já existe no sistema.` };
       }
 
-      const newCoupon = await prisma.coupon.create({
-        data: {
-          code,
-          name: args.name || `Cupom Promocional ${code}`,
-          discountType: args.discountType || 'PERCENTAGE',
-          discountValue: Number(args.discountValue) || 10,
-          maxDiscount: args.maxDiscount ? Number(args.maxDiscount) : null,
-          maxUses: args.maxUses ? Number(args.maxUses) : null,
-          couponType: 'PROMOTIONAL',
-          stackable: false
-        },
-        select: {
-          id: true,
-          code: true,
-          discountType: true,
-          discountValue: true,
-          maxDiscount: true,
-        },
-      });
+      const newCouponData = {
+        code,
+        name: args.name || `Cupom Promocional ${code}`,
+        discountType: args.discountType || 'PERCENTAGE',
+        discountValue: Number(args.discountValue) || 10,
+        maxDiscount: args.maxDiscount ? Number(args.maxDiscount) : null,
+        maxUses: args.maxUses ? Number(args.maxUses) : null,
+        couponType: 'PROMOTIONAL',
+        stackable: false,
+      };
+
+      const newCoupon: any = caps.hasCouponDualColumns
+        ? await prisma.coupon.create({
+            data: newCouponData,
+            select: {
+              id: true,
+              code: true,
+              discountType: true,
+              discountValue: true,
+              maxDiscount: true,
+            },
+          })
+        : await insertCouponLegacy(newCouponData);
 
       return {
         sucesso: true,

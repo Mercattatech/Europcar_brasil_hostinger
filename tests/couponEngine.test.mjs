@@ -5,7 +5,11 @@ import {
   resolveStationScope,
   formatCouponSummaryLabel,
 } from '../src/lib/coupon/couponPricing.ts';
-import { mergeCouponDualFields } from '../src/lib/coupon/ensureCouponColumns.ts';
+import {
+  mergeCouponDualFields,
+  mergePartnerCommissionFields,
+  resolvePartnerCommissionValue,
+} from '../src/lib/coupon/ensureCouponColumns.ts';
 import { computePaymentSplit } from '../src/lib/europcar/paymentSplit.ts';
 
 function buildMxpt01Reservation({ isZeroExcess = true } = {}) {
@@ -335,4 +339,22 @@ test('7. Fallback de schema legado: mergeCouponDualFields aplica overrides por i
   assert.equal(mergedByCode.nationalDiscountPercent, 4);
   assert.equal(mergedByCode.internationalDiscountPercent, 9);
   assert.equal(mergedByCode.requirePremiumForInternational, false);
+});
+
+test('8. Comissão dual do parceiro: Nacional vs Internacional com fallback legado', () => {
+  const partner = mergePartnerCommissionFields(
+    { id: 'prt_1', commissionEnabled: true, commissionType: 'PERCENTAGE', commissionValue: 5 },
+    { prt_1: { nationalCommissionValue: 3, internationalCommissionValue: 8 } }
+  );
+  assert.equal(partner.nationalCommissionValue, 3);
+  assert.equal(partner.internationalCommissionValue, 8);
+  assert.equal(resolvePartnerCommissionValue(partner, 'NATIONAL'), 3);
+  assert.equal(resolvePartnerCommissionValue(partner, 'INTERNATIONAL'), 8);
+
+  const legacyPartner = mergePartnerCommissionFields(
+    { id: 'prt_legacy', commissionEnabled: true, commissionType: 'PERCENTAGE', commissionValue: 6 },
+    {}
+  );
+  assert.equal(resolvePartnerCommissionValue(legacyPartner, 'NATIONAL'), 6);
+  assert.equal(resolvePartnerCommissionValue(legacyPartner, 'INTERNATIONAL'), 6);
 });

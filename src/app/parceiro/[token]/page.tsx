@@ -298,9 +298,16 @@ export default function PortalParceiro() {
               {partner.commissionEnabled && (
                 <div className="bg-gray-800 rounded-xl p-5">
                   <h3 className="text-sm font-bold text-gray-400 uppercase mb-2">Sua Comissão</h3>
-                  <p className="text-white">
-                    {partner.commissionType === "PERCENTAGE" ? `${partner.commissionValue}% por venda` : `R$ ${partner.commissionValue} por venda`}
-                  </p>
+                  {(partner.nationalCommissionValue != null || partner.internationalCommissionValue != null) ? (
+                    <div className="space-y-1 text-white">
+                      <p>🇧🇷 Nacional (Brasil): <strong>{partner.commissionType === "PERCENTAGE" ? `${partner.nationalCommissionValue ?? 0}%` : fmtBRL(partner.nationalCommissionValue || 0)}</strong> por venda</p>
+                      <p>🌍 Internacional (Exterior): <strong>{partner.commissionType === "PERCENTAGE" ? `${partner.internationalCommissionValue ?? 0}%` : fmtBRL(partner.internationalCommissionValue || 0)}</strong> por venda</p>
+                    </div>
+                  ) : (
+                    <p className="text-white">
+                      {partner.commissionType === "PERCENTAGE" ? `${partner.commissionValue}% por venda` : `R$ ${partner.commissionValue} por venda`}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
