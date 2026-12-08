@@ -3,11 +3,11 @@
  *
  * Regras de negócio:
  * 1. Separação obrigatória de escopo:
- *    - NATIONAL (Brasil / POA): aplica % nacional diretamente sobre o Base Rate POA.
- *    - INTERNATIONAL (Exterior / ETO Pré-pago): exige Tarifa Premium (Franquia Zero) por padrão
- *      e abate o % internacional diretamente do markup aplicado sobre o Base Rate NET (trava em 0%).
- * 2. Incidência estrita no Base Rate: nunca aplica desconto em Franquia Zero, extras,
- *    proteções opcionais, taxa de aeroporto ou itens obrigatórios de balcão (ex: SNOW-IT).
+ *    - NATIONAL (Brasil / POA): aplica % nacional diretamente sobre o valor das diárias / Base Rate POA.
+ *    - INTERNATIONAL (Exterior / ETO Pré-pago): aplica % internacional diretamente sobre o valor
+ *      de venda do pacote selecionado (Básico OU Premium), nunca em extras opcionais ou itens
+ *      pagos no balcão (ex: SNOW-IT), mantendo trava de segurança para nunca vender abaixo do custo NET XRS.
+ * 2. Incidência estrita no pacote/diárias: extras e proteções opcionais nunca recebem desconto.
  * 3. Retrocompatibilidade: cupons antigos sem nationalDiscountPercent/internationalDiscountPercent
  *    usam discountValue legado apenas se ambos os campos novos forem nulos/indefinidos.
  */
@@ -96,10 +96,10 @@ export function formatCouponSummaryLabel(rule: CouponRuleSnapshot): string {
   const parts: string[] = [];
   const nat = Math.max(0, Number(rule.nationalDiscountPercent) || 0);
   const intl = Math.max(0, Number(rule.internationalDiscountPercent) || 0);
-  if (nat > 0) parts.push(`🇧🇷 Brasil: ${nat}% OFF`);
+  if (nat > 0) parts.push(`🇧🇷 Brasil: ${nat}% OFF nas diárias`);
   if (intl > 0) {
     parts.push(
-      `🌍 Internacional: ${intl}% OFF${rule.requirePremiumForInternational !== false ? ' (Tarifa Premium)' : ''}`
+      `🌍 Internacional: ${intl}% OFF no pacote${rule.requirePremiumForInternational === true ? ' (Tarifa Premium)' : ' (Básico e Premium)'}`
     );
   }
   return parts.length > 0 ? parts.join(' • ') : 'Cupom promocional';
@@ -151,12 +151,12 @@ export function calculateCouponDiscount(params: {
 
   if (
     scope === 'INTERNATIONAL' &&
-    rule.requirePremiumForInternational !== false &&
+    rule.requirePremiumForInternational === true &&
     !params.isPremiumTariff
   ) {
     return fail(
       'PREMIUM_REQUIRED',
-      `Cupom ${rule.code} exige a contratação da Tarifa Premium (Franquia Zero) para liberar ${requestedPercent}% OFF no aluguel.`
+      `Cupom ${rule.code} exige a contratação da Tarifa Premium (Franquia Zero) para liberar ${requestedPercent}% OFF.`
     );
   }
 
@@ -170,24 +170,36 @@ export function calculateCouponDiscount(params: {
   let discountLocal = 0;
 
   if (isLegacyFixedOrFree) {
+    const packageSaleBRL =
+      scope === 'INTERNATIONAL' && appliedMarkupBefore > 0
+        ? round2(baseRateBRL * (1 + appliedMarkupBefore / 100))
+        : baseRateBRL;
+    const packageSaleLocal =
+      scope === 'INTERNATIONAL' && appliedMarkupBefore > 0
+        ? round2(baseRateLocal * (1 + appliedMarkupBefore / 100))
+        : baseRateLocal;
     if (rule.discountType === 'FREE') {
-      discountBRL = baseRateBRL;
-      discountLocal = baseRateLocal;
+      discountBRL = packageSaleBRL;
+      discountLocal = packageSaleLocal;
       appliedPercent = 100;
     } else {
-      discountBRL = round2(Math.min(Math.max(0, Number(rule.discountValue) || 0), baseRateBRL));
-      const ratio = baseRateBRL > 0 ? discountBRL / baseRateBRL : 0;
-      discountLocal = round2(baseRateLocal * ratio);
-      appliedPercent = baseRateBRL > 0 ? round2((discountBRL / baseRateBRL) * 100) : 0;
+      discountBRL = round2(Math.min(Math.max(0, Number(rule.discountValue) || 0), packageSaleBRL));
+      const ratio = packageSaleBRL > 0 ? discountBRL / packageSaleBRL : 0;
+      discountLocal = round2(packageSaleLocal * ratio);
+      appliedPercent = packageSaleBRL > 0 ? round2((discountBRL / packageSaleBRL) * 100) : 0;
     }
     if (scope === 'INTERNATIONAL') {
-      const maxMarkupBRL = round2(baseRateBRL * (appliedMarkupBefore / 100));
-      if (discountBRL > maxMarkupBRL) {
-        discountBRL = maxMarkupBRL;
-        const ratio = baseRateBRL > 0 ? discountBRL / baseRateBRL : 0;
-        discountLocal = round2(baseRateLocal * ratio);
+      const maxHeadroomBRL = Math.max(0, round2(packageSaleBRL - baseRateBRL));
+      if (discountBRL > maxHeadroomBRL) {
+        discountBRL = maxHeadroomBRL;
+        const ratio = packageSaleBRL > 0 ? discountBRL / packageSaleBRL : 0;
+        discountLocal = round2(packageSaleLocal * ratio);
+        appliedPercent = packageSaleBRL > 0 ? round2((discountBRL / packageSaleBRL) * 100) : 0;
       }
-      effectiveMarkupAfter = round2(Math.max(0, appliedMarkupBefore - appliedPercent));
+      effectiveMarkupAfter =
+        baseRateBRL > 0
+          ? round2(Math.max(0, ((packageSaleBRL - discountBRL) / baseRateBRL - 1) * 100))
+          : 0;
     }
   } else if (scope === 'INTERNATIONAL') {
     if (appliedMarkupBefore <= 0) {
@@ -196,32 +208,61 @@ export function calculateCouponDiscount(params: {
         `Esta tarifa já está com valor líquido mínimo e não possui margem adicional para abatimento do cupom ${rule.code}.`
       );
     }
-    const deductedPoints = round2(Math.min(appliedMarkupBefore, requestedPercent));
-    appliedPercent = deductedPoints;
-    effectiveMarkupAfter = round2(Math.max(0, appliedMarkupBefore - deductedPoints));
-    discountBRL = round2(baseRateBRL * (deductedPoints / 100));
-    discountLocal = round2(baseRateLocal * (deductedPoints / 100));
+    // Aplica % direto sobre o valor de venda do pacote selecionado (Básico ou Premium),
+    // respeitando a trava de piso para nunca vender abaixo do custo líquido XRS (NET).
+    const packageSaleBRL = round2(baseRateBRL * (1 + appliedMarkupBefore / 100));
+    const packageSaleLocal = round2(baseRateLocal * (1 + appliedMarkupBefore / 100));
+    const maxHeadroomBRL = Math.max(0, round2(packageSaleBRL - baseRateBRL));
+    const maxHeadroomLocal = Math.max(0, round2(packageSaleLocal - baseRateLocal));
+
+    const rawDiscountBRL = round2(packageSaleBRL * (requestedPercent / 100));
+    const rawDiscountLocal = round2(packageSaleLocal * (requestedPercent / 100));
+
+    discountBRL = round2(Math.min(rawDiscountBRL, maxHeadroomBRL));
+    discountLocal = round2(Math.min(rawDiscountLocal, maxHeadroomLocal));
+
+    appliedPercent = packageSaleBRL > 0 ? round2((discountBRL / packageSaleBRL) * 100) : 0;
+    effectiveMarkupAfter =
+      baseRateBRL > 0
+        ? round2(Math.max(0, ((packageSaleBRL - discountBRL) / baseRateBRL - 1) * 100))
+        : 0;
   } else {
-    // NATIONAL (Brasil POA)
+    // NATIONAL (Brasil POA): % aplicado sobre o valor das diárias (Base Rate POA)
     appliedPercent = requestedPercent;
     effectiveMarkupAfter = 0;
     discountBRL = round2(baseRateBRL * (requestedPercent / 100));
     discountLocal = round2(baseRateLocal * (requestedPercent / 100));
   }
 
+  const maxCapBaseBRL =
+    scope === 'INTERNATIONAL' && appliedMarkupBefore > 0
+      ? round2(baseRateBRL * (1 + appliedMarkupBefore / 100))
+      : baseRateBRL;
+  const maxCapBaseLocal =
+    scope === 'INTERNATIONAL' && appliedMarkupBefore > 0
+      ? round2(baseRateLocal * (1 + appliedMarkupBefore / 100))
+      : baseRateLocal;
+
   if (rule.maxDiscount && rule.maxDiscount > 0 && discountBRL > rule.maxDiscount) {
     const ratio = discountBRL > 0 ? rule.maxDiscount / discountBRL : 0;
     discountBRL = round2(rule.maxDiscount);
     discountLocal = round2(discountLocal * ratio);
+    if (scope === 'INTERNATIONAL' && maxCapBaseBRL > 0) {
+      appliedPercent = round2((discountBRL / maxCapBaseBRL) * 100);
+      effectiveMarkupAfter =
+        baseRateBRL > 0
+          ? round2(Math.max(0, ((maxCapBaseBRL - discountBRL) / baseRateBRL - 1) * 100))
+          : 0;
+    }
   }
 
-  discountBRL = Math.min(discountBRL, baseRateBRL);
-  discountLocal = Math.min(discountLocal, baseRateLocal);
+  discountBRL = Math.min(discountBRL, maxCapBaseBRL);
+  discountLocal = Math.min(discountLocal, maxCapBaseLocal);
 
   const benefitHeadline =
     scope === 'INTERNATIONAL'
-      ? `Cupom ${rule.code}: ${appliedPercent}% OFF no valor da locação (abatido do markup • Tarifa Premium)`
-      : `Cupom ${rule.code}: ${appliedPercent}% OFF no valor da locação (Base Rate Brasil)`;
+      ? `Cupom ${rule.code}: ${appliedPercent}% OFF no pacote ${params.isPremiumTariff ? 'Premium (Franquia Zero)' : 'Básico'} pré-pago`
+      : `Cupom ${rule.code}: ${appliedPercent}% OFF nas diárias (Brasil)`;
 
   return {
     eligible: true,

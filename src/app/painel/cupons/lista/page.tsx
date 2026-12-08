@@ -157,7 +157,7 @@ export default function ListaCupons() {
                   const hasDual = c.nationalDiscountPercent != null || c.internationalDiscountPercent != null;
                   const dl = c.discountType === "PERCENTAGE"
                     ? (hasDual
-                        ? `🇧🇷 ${c.nationalDiscountPercent ?? 0}% · 🌍 ${c.internationalDiscountPercent ?? 0}%${c.requirePremiumForInternational === false ? "" : " (Premium)"}`
+                        ? `🇧🇷 ${c.nationalDiscountPercent ?? 0}% · 🌍 ${c.internationalDiscountPercent ?? 0}%${c.requirePremiumForInternational === true ? " (Premium)" : ""}`
                         : `${c.discountValue ?? 0}%`)
                     : c.discountType === "FIXED_VALUE" ? fmtBRL(c.discountValue || 0) : "100%";
                   return (

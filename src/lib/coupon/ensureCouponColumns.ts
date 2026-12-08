@@ -89,7 +89,7 @@ const REQUIRED_USAGE_COLUMNS = [
 const DDL_STATEMENTS = [
   `ALTER TABLE "Coupon" ADD COLUMN IF NOT EXISTS "nationalDiscountPercent" DOUBLE PRECISION`,
   `ALTER TABLE "Coupon" ADD COLUMN IF NOT EXISTS "internationalDiscountPercent" DOUBLE PRECISION`,
-  `ALTER TABLE "Coupon" ADD COLUMN IF NOT EXISTS "requirePremiumForInternational" BOOLEAN NOT NULL DEFAULT true`,
+  `ALTER TABLE "Coupon" ADD COLUMN IF NOT EXISTS "requirePremiumForInternational" BOOLEAN NOT NULL DEFAULT false`,
   `ALTER TABLE "Coupon" ADD COLUMN IF NOT EXISTS "applyOnlyToBaseRate" BOOLEAN NOT NULL DEFAULT true`,
   `ALTER TABLE "CouponUsage" ADD COLUMN IF NOT EXISTS "scopeSnapshot" TEXT`,
   `ALTER TABLE "CouponUsage" ADD COLUMN IF NOT EXISTS "baseRateValue" DOUBLE PRECISION`,
@@ -237,7 +237,7 @@ export async function saveCouponDualOverride(
         requirePremiumForInternational:
           data.requirePremiumForInternational !== undefined
             ? Boolean(data.requirePremiumForInternational)
-            : (prev.requirePremiumForInternational ?? true),
+            : (prev.requirePremiumForInternational ?? false),
         applyOnlyToBaseRate:
           data.applyOnlyToBaseRate !== undefined
             ? Boolean(data.applyOnlyToBaseRate)
@@ -292,7 +292,7 @@ export function mergeCouponDualFields<T extends Record<string, any>>(
       ? coupon.requirePremiumForInternational
       : typeof ov?.requirePremiumForInternational === 'boolean'
         ? ov.requirePremiumForInternational
-        : true;
+        : false;
 
   const baseOnly =
     typeof coupon?.applyOnlyToBaseRate === 'boolean'

@@ -60,7 +60,7 @@ function buildOptionalLists(booking: any) {
 function buildCouponArg(coupon: any, zeroExcess: boolean) {
   if (!coupon?.code || !(Number(coupon.discountBRL) > 0)) return null;
   if (coupon.eligible === false) return null;
-  if (coupon.scope === "INTERNATIONAL" && coupon.requirePremiumForInternational !== false && !zeroExcess) {
+  if (coupon.scope === "INTERNATIONAL" && coupon.requirePremiumForInternational === true && !zeroExcess) {
     return null;
   }
   return {

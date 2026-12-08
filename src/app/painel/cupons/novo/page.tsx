@@ -41,7 +41,7 @@ export default function NovoCupom() {
     discountValue: "",
     nationalDiscountPercent: "",
     internationalDiscountPercent: "",
-    requirePremiumForInternational: true,
+    requirePremiumForInternational: false,
     applyOnlyToBaseRate: true,
     maxDiscount: "",
     minimumOrderValue: "",
@@ -214,13 +214,13 @@ export default function NovoCupom() {
                       className="w-full bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600 font-mono"
                       placeholder="Ex: 10 (deixe vazio se não valer no Brasil)"
                     />
-                    <p className="text-[11px] text-gray-400">Aplicado sobre o Base Rate em reservas no Brasil (segue POA normalmente).</p>
+                    <p className="text-[11px] text-gray-400">Aplicado sobre o valor das diárias em reservas no Brasil (segue POA normalmente).</p>
                   </div>
 
                   <div className="bg-gray-800/80 border border-gray-700 rounded-xl p-4 space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-sm font-bold text-white">🌍 Percentual Internacional (%)</label>
-                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-300">Pré-pago + Premium</span>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-300">Pré-pago · Básico e Premium</span>
                     </div>
                     <input
                       type="number"
@@ -230,13 +230,13 @@ export default function NovoCupom() {
                       value={form.internationalDiscountPercent}
                       onChange={e => u("internationalDiscountPercent", e.target.value)}
                       className="w-full bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600 font-mono"
-                      placeholder="Ex: 15 (deixe vazio se não valer fora do Brasil)"
+                      placeholder="Ex: 5 (deixe vazio se não valer fora do Brasil)"
                     />
-                    <p className="text-[11px] text-gray-400">Abatido diretamente do markup sobre o Base Rate em reservas pré-pagas internacionais.</p>
+                    <p className="text-[11px] text-gray-400">Aplicado sobre o valor do pacote pré-pago (Básico e Premium), respeitando o custo líquido.</p>
                   </div>
                 </div>
 
-                <label className="flex items-start gap-3 p-4 bg-blue-950/30 border border-blue-700/40 rounded-xl cursor-pointer">
+                <label className="flex items-start gap-3 p-4 bg-gray-800/60 border border-gray-700/60 rounded-xl cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.requirePremiumForInternational}
@@ -244,8 +244,8 @@ export default function NovoCupom() {
                     className="w-5 h-5 mt-0.5 accent-green-600"
                   />
                   <div>
-                    <p className="text-sm font-bold text-white">Exigir Tarifa Premium (Franquia Zero) em reservas internacionais</p>
-                    <p className="text-[11px] text-gray-400">Recomendado: sem a Tarifa Premium contratada, o cliente não fica elegível ao desconto internacional e o pagamento aparece apenas no modelo Pré-pago.</p>
+                    <p className="text-sm font-bold text-white">Restringir apenas à Tarifa Premium (Franquia Zero) no internacional (opcional)</p>
+                    <p className="text-[11px] text-gray-400">Desmarcado por padrão: o desconto vale para os pacotes Básico e Premium no Pré-pago. Marque apenas se quiser obrigar Franquia Zero.</p>
                   </div>
                 </label>
 
@@ -256,7 +256,7 @@ export default function NovoCupom() {
                       className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-green-600" placeholder="Sem teto (opcional)" />
                   </div>
                   <div className="bg-emerald-950/40 border border-emerald-700/40 rounded-xl p-3 text-xs text-emerald-300">
-                    <strong>Regra Base Rate:</strong> o desconto incide exclusivamente sobre o valor de locação do carro (Base Rate), nunca sobre Franquia Zero, extras, proteções ou taxas de balcão.
+                    <strong>Regra do Pacote / Diárias:</strong> no Exterior incide sobre o valor do pacote (Básico ou Premium); no Brasil sobre as diárias. Nunca incide em extras opcionais ou taxas de balcão.
                   </div>
                 </div>
               </div>

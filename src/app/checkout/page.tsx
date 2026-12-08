@@ -83,11 +83,13 @@ export default function CheckoutPage() {
       const isZeroExcess = isZeroExcessBooking(booking);
       const isEto = booking?.tariffType === "ETO";
       const rawBaseBRL = isEto
-        ? (Number(booking?.coupon?.baseRateNetBRL) || Number(booking?.car?.standardBaseNetBRL) || Number(booking?.car?.totalRateEstimateInBookingCurrency) || 0)
-        : (Number(booking?.car?.totalRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimate) || 0);
+        ? (Number(booking?.coupon?.baseRateNetBRL) ||
+           Math.max(0, (Number(booking?.car?.totalRateEstimateInBookingCurrency) || 0) - (Number(booking?.car?.mandatorySnowBRL) || 0)))
+        : (Number(booking?.car?.baseRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimate) || 0);
       const rawBaseLocal = isEto
-        ? (Number(booking?.coupon?.baseRateLocal) || Number(booking?.car?.standardBaseNetLocal) || Number(booking?.car?.totalRateEstimate) || 0)
-        : (Number(booking?.car?.totalRateEstimate) || 0);
+        ? (Number(booking?.coupon?.baseRateNetLocal ?? booking?.coupon?.baseRateLocal) ||
+           Math.max(0, (Number(booking?.car?.totalRateEstimate) || 0) - (Number(booking?.car?.mandatorySnowLocal) || 0)))
+        : (Number(booking?.car?.baseRateEstimate) || Number(booking?.car?.totalRateEstimate) || 0);
       const markupPct = isEto ? (Number(booking?.etoMarginPercent ?? paymentSplit?.onlineMarkupPercent ?? 0)) : 0;
 
       const res = await fetch("/api/coupons/validate", {
@@ -122,7 +124,7 @@ export default function CheckoutPage() {
           baseRateLocal: data.baseRateLocal || rawBaseLocal,
           discountBRL: verifiedDiscBRL,
           discountLocal: data.discountLocal || 0,
-          requirePremiumForInternational: data.requirePremiumForInternational !== false,
+          requirePremiumForInternational: data.requirePremiumForInternational === true,
           isPremiumTariff: isZeroExcess,
           discountLabel: data.discountLabel,
           benefitHeadline: data.benefitHeadline || data.message,
@@ -2279,9 +2281,9 @@ export default function CheckoutPage() {
                     />
                     <span className="text-xs text-gray-700 leading-relaxed">
                       {isBrazilReservation ? (
-                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> incide exclusivamente sobre o <strong>valor base da locação (Base Rate)</strong> para pagamento direto no balcão da loja no Brasil, sem incluir extras ou opcionais.</>
+                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> incide exclusivamente sobre o <strong>valor das diárias</strong> para pagamento direto no balcão da loja no Brasil, sem incluir extras ou opcionais.</>
                       ) : (
-                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> é válido exclusivamente para pagamentos pré-pagos (<strong>cartão de crédito</strong> ou <strong>PIX</strong>) com <strong>Tarifa Premium (Franquia Zero)</strong>, aplicado apenas sobre o <strong>Base Rate</strong>.</>
+                        <>Declaro que estou ciente que o <strong>desconto concedido pelo cupom</strong> é válido exclusivamente para pagamentos pré-pagos (<strong>cartão de crédito</strong> ou <strong>PIX</strong>), aplicado sobre o <strong>valor do pacote selecionado</strong>.</>
                       )}
                     </span>
                   </label>

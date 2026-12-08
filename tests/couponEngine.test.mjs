@@ -95,94 +95,115 @@ function buildMxpt01Reservation({ isZeroExcess = true } = {}) {
   };
 }
 
-test('1. Internacional + Tarifa Premium + 60% markup + 10% cupom abate do markup no Base Rate', () => {
+test('1. Internacional Pacote Premium (60% markup -> R$ 841,84) + 5% cupom = desconto exato R$ 42,09 (SNOW-IT intacto)', () => {
   const rule = {
-    code: 'EUROPA10',
+    code: 'EUROPA5',
     discountType: 'PERCENTAGE',
-    nationalDiscountPercent: 5,
-    internationalDiscountPercent: 10,
-    requirePremiumForInternational: true,
+    nationalDiscountPercent: 10,
+    internationalDiscountPercent: 5,
+    requirePremiumForInternational: false,
     applyOnlyToBaseRate: true,
   };
 
   assert.equal(resolveStationScope('IT', 'MXPT01'), 'INTERNATIONAL');
 
+  // Pacote Premium NET = 526.15 BRL (83.91 EUR); com 60% markup = 841.84 BRL (134.26 EUR)
   const res = calculateCouponDiscount({
     rule,
     scope: 'INTERNATIONAL',
-    baseRateBRL: 409.27,
-    baseRateLocal: 65.27,
+    baseRateBRL: 526.15,
+    baseRateLocal: 83.91,
     appliedMarkupPercent: 60,
     isPremiumTariff: true,
   });
 
   assert.equal(res.eligible, true);
   assert.equal(res.scope, 'INTERNATIONAL');
-  assert.equal(res.appliedPercent, 10);
-  assert.equal(res.appliedMarkupBefore, 60);
-  assert.equal(res.effectiveMarkupAfter, 50);
-  assert.equal(res.discountBRL, 40.93);
-  assert.equal(res.discountLocal, 6.53);
-});
+  assert.equal(res.appliedPercent, 5);
+  assert.equal(res.discountBRL, 42.09);
+  assert.equal(res.discountLocal, 6.71);
 
-test('2. Cenário real XRS MXPT01 com computePaymentSplit (online cai 841,84 -> 800,91; SNOW-IT intacto)', () => {
   const reservation = buildMxpt01Reservation({ isZeroExcess: true });
-
-  const couponEval = calculateCouponDiscount({
-    rule: {
-      code: 'EUROPA10',
-      discountType: 'PERCENTAGE',
-      nationalDiscountPercent: 5,
-      internationalDiscountPercent: 10,
-      requirePremiumForInternational: true,
-    },
-    scope: 'INTERNATIONAL',
-    baseRateBRL: 409.27,
-    baseRateLocal: 65.27,
-    appliedMarkupPercent: 60,
-    isPremiumTariff: true,
-  });
-
   const withoutCoupon = computePaymentSplit(reservation, {
     onlineMarkupPercent: 60,
     isZeroExcess: true,
     logger: null,
   });
-
   const withCoupon = computePaymentSplit(reservation, {
     onlineMarkupPercent: 60,
     isZeroExcess: true,
     logger: null,
     coupon: {
-      code: 'EUROPA10',
-      scope: couponEval.scope,
-      appliedPercent: couponEval.appliedPercent,
-      discountBRL: couponEval.discountBRL,
-      discountLocal: couponEval.discountLocal,
-      baseRateNetBRL: 409.27,
-      effectiveMarkupAfter: couponEval.effectiveMarkupAfter,
+      code: 'EUROPA5',
+      scope: res.scope,
+      appliedPercent: res.appliedPercent,
+      discountBRL: res.discountBRL,
+      discountLocal: res.discountLocal,
+      baseRateNetBRL: 526.15,
+      effectiveMarkupAfter: res.effectiveMarkupAfter,
       isPremiumTariff: true,
     },
   });
 
-  assert.ok(withoutCoupon?.online);
-  assert.ok(withCoupon?.online);
-  assert.ok(withCoupon?.counter);
-
-  assert.equal(withoutCoupon.online.subtotalBRL, 841.84);
-  assert.equal(withCoupon.online.subtotalBRL, 800.91);
-  assert.equal(withCoupon.counter.subtotalBRL, 183.60);
-  assert.equal(withCoupon.totalBRL, 984.51);
-  assert.equal(withCoupon.coupon?.discountBRL, 40.93);
-  assert.equal(withCoupon.coupon?.originalOnlineBRL, 841.84);
+  assert.equal(withoutCoupon?.online?.subtotalBRL, 841.84);
+  assert.equal(withCoupon?.online?.subtotalBRL, 799.75);
+  assert.equal(withCoupon?.counter?.subtotalBRL, 183.60);
+  assert.equal(withCoupon?.totalBRL, 983.35);
 });
 
-test('3. Internacional SEM Tarifa Premium fica inelegível (PREMIUM_REQUIRED)', () => {
+test('2. Internacional Pacote Básico (60% markup -> R$ 654,83) + 5% cupom = desconto exato R$ 32,74 (sem exigir Premium)', () => {
+  const rule = {
+    code: 'EUROPA5',
+    discountType: 'PERCENTAGE',
+    nationalDiscountPercent: 10,
+    internationalDiscountPercent: 5,
+    requirePremiumForInternational: false,
+    applyOnlyToBaseRate: true,
+  };
+
+  // Pacote Básico NET = 409.27 BRL (65.27 EUR); com 60% markup = 654.83 BRL (104.43 EUR)
+  const res = calculateCouponDiscount({
+    rule,
+    scope: 'INTERNATIONAL',
+    baseRateBRL: 409.27,
+    baseRateLocal: 65.27,
+    appliedMarkupPercent: 60,
+    isPremiumTariff: false,
+  });
+
+  assert.equal(res.eligible, true);
+  assert.equal(res.appliedPercent, 5);
+  assert.equal(res.discountBRL, 32.74);
+  assert.equal(res.discountLocal, 5.22);
+
+  const reservation = buildMxpt01Reservation({ isZeroExcess: false });
+  const withCoupon = computePaymentSplit(reservation, {
+    onlineMarkupPercent: 60,
+    isZeroExcess: false,
+    logger: null,
+    coupon: {
+      code: 'EUROPA5',
+      scope: res.scope,
+      appliedPercent: res.appliedPercent,
+      discountBRL: res.discountBRL,
+      discountLocal: res.discountLocal,
+      baseRateNetBRL: 409.27,
+      effectiveMarkupAfter: res.effectiveMarkupAfter,
+      isPremiumTariff: false,
+    },
+  });
+
+  assert.equal(withCoupon?.online?.subtotalBRL, 622.09);
+  assert.equal(withCoupon?.counter?.subtotalBRL, 183.60);
+  assert.equal(withCoupon?.totalBRL, 805.69);
+});
+
+test('3. Restrição opcional requirePremiumForInternational=true bloqueia pacote básico (PREMIUM_REQUIRED)', () => {
   const res = calculateCouponDiscount({
     rule: {
       code: 'EUROPA10',
       discountType: 'PERCENTAGE',
-      nationalDiscountPercent: 5,
+      nationalDiscountPercent: 10,
       internationalDiscountPercent: 10,
       requirePremiumForInternational: true,
     },
@@ -199,34 +220,34 @@ test('3. Internacional SEM Tarifa Premium fica inelegível (PREMIUM_REQUIRED)', 
   assert.equal(res.discountLocal, 0);
 });
 
-test('4. Proteção de piso do markup: 8% markup + 15% cupom limita em 8% (effectiveMarkupAfter = 0, nunca abaixo do NET)', () => {
+test('4. Proteção de piso do markup: 3% markup (venda R$ 541,93) + 10% cupom limita desconto em R$ 15,78 (nunca abaixo do NET R$ 526,15)', () => {
   const reservation = buildMxpt01Reservation({ isZeroExcess: true });
 
   const couponEval = calculateCouponDiscount({
     rule: {
-      code: 'SUPER15',
+      code: 'SUPER10',
       discountType: 'PERCENTAGE',
-      nationalDiscountPercent: 15,
-      internationalDiscountPercent: 15,
-      requirePremiumForInternational: true,
+      nationalDiscountPercent: 10,
+      internationalDiscountPercent: 10,
+      requirePremiumForInternational: false,
     },
     scope: 'INTERNATIONAL',
-    baseRateBRL: 409.27,
-    baseRateLocal: 65.27,
-    appliedMarkupPercent: 8,
+    baseRateBRL: 526.15,
+    baseRateLocal: 83.91,
+    appliedMarkupPercent: 3,
     isPremiumTariff: true,
   });
 
   assert.equal(couponEval.eligible, true);
-  assert.equal(couponEval.appliedPercent, 8);
+  assert.equal(couponEval.discountBRL, 15.78);
   assert.equal(couponEval.effectiveMarkupAfter, 0);
 
   const split = computePaymentSplit(reservation, {
-    onlineMarkupPercent: 8,
+    onlineMarkupPercent: 3,
     isZeroExcess: true,
     logger: null,
     coupon: {
-      code: 'SUPER15',
+      code: 'SUPER10',
       scope: 'INTERNATIONAL',
       appliedPercent: couponEval.appliedPercent,
       discountBRL: couponEval.discountBRL,
@@ -239,17 +260,17 @@ test('4. Proteção de piso do markup: 8% markup + 15% cupom limita em 8% (effec
   assert.ok(split.online.subtotalLocal >= split.online.netSubtotalLocal);
 });
 
-test('5. Nacional (Brasil GRU/BR) POA aplica percentual nacional apenas no Base Rate e não exige Premium', () => {
+test('5. Nacional (Brasil GRU/BR) POA aplica 10% diretamente nas diárias (R$ 1.000 -> desconto R$ 100)', () => {
   assert.equal(resolveStationScope('BR', 'GRUT01'), 'NATIONAL');
   assert.equal(resolveStationScope('', 'GRUT01'), 'NATIONAL');
 
   const res = calculateCouponDiscount({
     rule: {
-      code: 'BRASIL5',
+      code: 'BRASIL10',
       discountType: 'PERCENTAGE',
-      nationalDiscountPercent: 5,
-      internationalDiscountPercent: 12,
-      requirePremiumForInternational: true,
+      nationalDiscountPercent: 10,
+      internationalDiscountPercent: 5,
+      requirePremiumForInternational: false,
     },
     scope: 'NATIONAL',
     baseRateBRL: 1000,
@@ -260,8 +281,8 @@ test('5. Nacional (Brasil GRU/BR) POA aplica percentual nacional apenas no Base 
 
   assert.equal(res.eligible, true);
   assert.equal(res.scope, 'NATIONAL');
-  assert.equal(res.appliedPercent, 5);
-  assert.equal(res.discountBRL, 50);
+  assert.equal(res.appliedPercent, 10);
+  assert.equal(res.discountBRL, 100);
 });
 
 test('6. Golden Rule e retrocompatibilidade: sem cupom computePaymentSplit não inclui split.coupon e cupons legados continuam funcionando', () => {
@@ -283,7 +304,7 @@ test('6. Golden Rule e retrocompatibilidade: sem cupom computePaymentSplit não 
     discountValue: 10,
     nationalDiscountPercent: null,
     internationalDiscountPercent: null,
-    requirePremiumForInternational: true,
+    requirePremiumForInternational: false,
   };
   assert.equal(formatCouponSummaryLabel(legacyRule), '10% OFF (Base Rate)');
 
@@ -312,17 +333,17 @@ test('7. Fallback de schema legado: mergeCouponDualFields aplica overrides por i
   const mergedById = mergeCouponDualFields(legacyDbRow, {
     cpn_123: {
       code: 'VERAO2026',
-      nationalDiscountPercent: 7,
-      internationalDiscountPercent: 12,
-      requirePremiumForInternational: true,
+      nationalDiscountPercent: 10,
+      internationalDiscountPercent: 5,
+      requirePremiumForInternational: false,
       applyOnlyToBaseRate: true,
     },
   });
 
   assert.equal(mergedById.id, 'cpn_123');
-  assert.equal(mergedById.nationalDiscountPercent, 7);
-  assert.equal(mergedById.internationalDiscountPercent, 12);
-  assert.equal(mergedById.requirePremiumForInternational, true);
+  assert.equal(mergedById.nationalDiscountPercent, 10);
+  assert.equal(mergedById.internationalDiscountPercent, 5);
+  assert.equal(mergedById.requirePremiumForInternational, false);
   assert.equal(mergedById.applyOnlyToBaseRate, true);
 
   const mergedByCode = mergeCouponDualFields(
@@ -332,13 +353,13 @@ test('7. Fallback de schema legado: mergeCouponDualFields aplica overrides por i
         code: 'VERAO2026',
         nationalDiscountPercent: 4,
         internationalDiscountPercent: 9,
-        requirePremiumForInternational: false,
+        requirePremiumForInternational: true,
       },
     }
   );
   assert.equal(mergedByCode.nationalDiscountPercent, 4);
   assert.equal(mergedByCode.internationalDiscountPercent, 9);
-  assert.equal(mergedByCode.requirePremiumForInternational, false);
+  assert.equal(mergedByCode.requirePremiumForInternational, true);
 });
 
 test('8. Comissão dual do parceiro: Nacional vs Internacional com fallback legado', () => {

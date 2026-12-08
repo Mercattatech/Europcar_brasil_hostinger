@@ -235,7 +235,7 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
     nationalDiscountPercent: coupon.nationalDiscountPercent,
     internationalDiscountPercent: coupon.internationalDiscountPercent,
     maxDiscount: coupon.maxDiscount,
-    requirePremiumForInternational: coupon.requirePremiumForInternational ?? true,
+    requirePremiumForInternational: coupon.requirePremiumForInternational === true,
     applyOnlyToBaseRate: coupon.applyOnlyToBaseRate ?? true,
   };
 
@@ -255,10 +255,10 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
       discountLocal: 0,
       finalValue: checkOrderVal,
       discountLabel: summaryLabel,
-      benefitHeadline: `${summaryLabel} no Base Rate (locação do veículo).`,
+      benefitHeadline: `${summaryLabel} (locação do veículo).`,
       nationalDiscountPercent: coupon.nationalDiscountPercent ?? null,
       internationalDiscountPercent: coupon.internationalDiscountPercent ?? null,
-      requirePremiumForInternational: rule.requirePremiumForInternational !== false,
+      requirePremiumForInternational: rule.requirePremiumForInternational === true,
       applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
       appliedPercent: resolveCouponPercent(rule, 'INTERNATIONAL') || resolveCouponPercent(rule, 'NATIONAL'),
       message: `Cupom "${coupon.code}" ativado! Prossiga na pesquisa para ver os preços com desconto.`,
@@ -283,19 +283,19 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
       scope: resolvedScope,
       nationalDiscountPercent: coupon.nationalDiscountPercent ?? null,
       internationalDiscountPercent: coupon.internationalDiscountPercent ?? null,
-      requirePremiumForInternational: rule.requirePremiumForInternational !== false,
+      requirePremiumForInternational: rule.requirePremiumForInternational === true,
       applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
     };
   }
 
   if (
     resolvedScope === 'INTERNATIONAL' &&
-    rule.requirePremiumForInternational !== false &&
+    rule.requirePremiumForInternational === true &&
     isPremiumTariff === false
   ) {
     return {
       ...fail(
-        `O cupom "${coupon.code}" exige a contratação da Tarifa Premium (Franquia Zero) em reservas internacionais para aplicar ${requestedPct}% OFF no Base Rate.`,
+        `O cupom "${coupon.code}" exige a contratação da Tarifa Premium (Franquia Zero) em reservas internacionais para aplicar ${requestedPct}% OFF.`,
         'PREMIUM_REQUIRED'
       ),
       valid: true,
@@ -309,7 +309,7 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
       requirePremiumForInternational: true,
       applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
       discountLabel: `${requestedPct}% OFF (exige Tarifa Premium)`,
-      benefitHeadline: `Adicione a Tarifa Premium (Franquia Zero) para ativar ${requestedPct}% OFF no aluguel.`,
+      benefitHeadline: `Adicione a Tarifa Premium (Franquia Zero) para ativar ${requestedPct}% OFF no pacote.`,
     };
   }
 
@@ -317,8 +317,8 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
   if (checkOrderVal <= 0) {
     const label =
       resolvedScope === 'INTERNATIONAL'
-        ? `${requestedPct}% OFF no Base Rate (${rule.requirePremiumForInternational !== false ? 'Tarifa Premium obrigatória' : 'Pré-pago'})`
-        : `${requestedPct}% OFF no Base Rate (Brasil)`;
+        ? `${requestedPct}% OFF no pacote (${rule.requirePremiumForInternational === true ? 'Tarifa Premium obrigatória' : 'Básico e Premium · Pré-pago'})`
+        : `${requestedPct}% OFF nas diárias (Brasil)`;
     return {
       valid: true,
       eligible: true,
@@ -333,7 +333,7 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
       benefitHeadline: label,
       nationalDiscountPercent: coupon.nationalDiscountPercent ?? null,
       internationalDiscountPercent: coupon.internationalDiscountPercent ?? null,
-      requirePremiumForInternational: rule.requirePremiumForInternational !== false,
+      requirePremiumForInternational: rule.requirePremiumForInternational === true,
       applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
       appliedPercent: requestedPct,
       message: `Cupom "${coupon.code}" válido: ${label}.`,
@@ -360,13 +360,16 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
       partner: coupon.partner || undefined,
       nationalDiscountPercent: coupon.nationalDiscountPercent ?? null,
       internationalDiscountPercent: coupon.internationalDiscountPercent ?? null,
-      requirePremiumForInternational: rule.requirePremiumForInternational !== false,
+      requirePremiumForInternational: rule.requirePremiumForInternational === true,
       applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
     };
   }
 
   const finalValue = Math.max(0, Math.round((checkOrderVal - calc.discountBRL) * 100) / 100);
-  const discountLabel = `${calc.appliedPercent}% OFF no Base Rate (-R$ ${calc.discountBRL.toFixed(2).replace('.', ',')})`;
+  const discountLabel =
+    resolvedScope === 'INTERNATIONAL'
+      ? `${calc.appliedPercent}% OFF no pacote (-R$ ${calc.discountBRL.toFixed(2).replace('.', ',')})`
+      : `${calc.appliedPercent}% OFF nas diárias (-R$ ${calc.discountBRL.toFixed(2).replace('.', ',')})`;
 
   return {
     valid: true,

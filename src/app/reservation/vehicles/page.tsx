@@ -538,7 +538,7 @@ function VehiclesContent() {
             nationalDiscountPercent: data.nationalDiscountPercent ?? null,
             internationalDiscountPercent: data.internationalDiscountPercent ?? null,
             maxDiscount: data.maxDiscount ?? null,
-            requirePremiumForInternational: data.requirePremiumForInternational !== false,
+            requirePremiumForInternational: data.requirePremiumForInternational === true,
             applyOnlyToBaseRate: data.applyOnlyToBaseRate !== false,
           });
         } else {
@@ -2056,18 +2056,24 @@ function VehiclesContent() {
     [stationCountry, pickupStation]
   );
 
-  // Avaliação dinâmica do cupom no Passo 3 (Base Rate estrito; exige Tarifa Premium em internacionais)
+  // Avaliação dinâmica do cupom no Passo 3:
+  // - Internacional (ETO Pré-pago): % direto no valor do pacote selecionado (Básico OU Premium)
+  // - Nacional (Brasil POA): % direto nas diárias (Base Rate)
   const step3CouponEval = useMemo(() => {
     if (!activeCoupon || !selectedCar) return null;
     if (activeCouponScope === 'INTERNATIONAL') {
       const code = selectedCar?.carCategoryCode;
       const origEto = etoCars.find((e: any) => e.carCategoryCode === code);
-      const baseNetBRL = origEto
-        ? Math.max(0, parseFloat(origEto.totalRateEstimateInBookingCurrency || '0') - (origEto.mandatorySnowBRL || 0))
-        : (selectedCar?._couponCarBase?.baseNetBRL || Math.max(0, parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || '0') - (selectedCar?.mandatorySnowBRL || 0)));
-      const baseNetLocal = origEto
-        ? Math.max(0, parseFloat(origEto.totalRateEstimate || '0') - (origEto.mandatorySnowLocal || 0))
-        : (selectedCar?._couponCarBase?.baseNetLocal || Math.max(0, parseFloat(selectedCar?.totalRateEstimate || '0') - (selectedCar?.mandatorySnowLocal || 0)));
+      const origZero = etoZeroCars.find((e: any) => e.carCategoryCode === code);
+      const sourceCar = zeroExcessUpgrade ? (origZero || selectedCar) : (origEto || selectedCar);
+      const baseNetBRL = Math.max(
+        0,
+        parseFloat(sourceCar?.totalRateEstimateInBookingCurrency || '0') - (sourceCar?.mandatorySnowBRL || 0)
+      );
+      const baseNetLocal = Math.max(
+        0,
+        parseFloat(sourceCar?.totalRateEstimate || '0') - (sourceCar?.mandatorySnowLocal || 0)
+      );
       const markupPct = zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin;
       return calculateCouponDiscount({
         rule: activeCoupon,
@@ -2512,16 +2518,16 @@ function VehiclesContent() {
                         <span className="text-xs font-mono font-black bg-[#008d36] text-white px-2.5 py-0.5 rounded-full">{activeCoupon.code}</span>
                         <span className="text-xs font-bold text-[#008d36]">
                           {activeCouponScope === 'INTERNATIONAL'
-                            ? `${resolveCouponPercent(activeCoupon, 'INTERNATIONAL')}% OFF no Base Rate • Somente Pré-pago`
-                            : `${resolveCouponPercent(activeCoupon, 'NATIONAL')}% OFF no Base Rate (Brasil)`}
+                            ? `${resolveCouponPercent(activeCoupon, 'INTERNATIONAL')}% OFF no pacote ${activeCoupon.requirePremiumForInternational === true ? '(Tarifa Premium)' : '(Básico e Premium)'} · Somente Pré-pago`
+                            : `${resolveCouponPercent(activeCoupon, 'NATIONAL')}% OFF nas diárias (Brasil)`}
                         </span>
                       </div>
                       <p className="text-xs text-emerald-800 mt-1">
                         {activeCouponScope === 'INTERNATIONAL'
-                          ? (activeCoupon.requirePremiumForInternational !== false
-                              ? 'Valores abaixo já exibem a Tarifa Premium (Franquia Zero) obrigatória e o desconto abatido do valor de locação (Base Rate). Não incide sobre extras ou taxas locais.'
-                              : 'Desconto pré-pago aplicado exclusivamente sobre o valor de locação (Base Rate).')
-                          : 'Desconto aplicado exclusivamente sobre o valor de locação do veículo (Base Rate), mantendo condições POA e sem incidir sobre extras ou proteções.'}
+                          ? (activeCoupon.requirePremiumForInternational === true
+                              ? 'Valores abaixo exibem a Tarifa Premium (Franquia Zero) obrigatória com o desconto aplicado sobre o pacote pré-pago.'
+                              : 'Desconto aplicado diretamente sobre o valor do pacote pré-pago (Básico ou Premium), sem incidir sobre extras ou taxas locais.')
+                          : 'Desconto aplicado diretamente sobre o valor das diárias do veículo (Brasil), mantendo condições POA e sem incidir sobre extras ou proteções.'}
                       </p>
                     </div>
                   </div>
@@ -2669,7 +2675,7 @@ function VehiclesContent() {
                       cardIntlBaseNetBRL = Math.max(0, round2(totalBRL_ETO_raw - baseSnowBRL));
                       cardIntlBaseNetLocal = Math.max(0, round2(totalPriceETO_raw - baseSnowLocal));
 
-                      if (activeCoupon.requirePremiumForInternational !== false) {
+                      if (activeCoupon.requirePremiumForInternational === true) {
                         cardIntlPremiumRequired = true;
                         if (etoZeroCar && parseFloat(etoZeroCar.totalRateEstimate || '0') > 0) {
                           const zeroMarkupPct = zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin;
@@ -3230,12 +3236,15 @@ function VehiclesContent() {
                         baseRateNetLocal: step3CouponEval.baseRateLocal,
                         appliedMarkupBefore: step3CouponEval.appliedMarkupBefore,
                         effectiveMarkupAfter: step3CouponEval.effectiveMarkupAfter,
-                        requirePremiumForInternational: activeCoupon.requirePremiumForInternational !== false,
+                        requirePremiumForInternational: activeCoupon.requirePremiumForInternational === true,
                         isPremiumTariff: zeroExcessUpgrade,
                         maxDiscount: activeCoupon.maxDiscount ?? null,
                         nationalDiscountPercent: activeCoupon.nationalDiscountPercent ?? null,
                         internationalDiscountPercent: activeCoupon.internationalDiscountPercent ?? null,
-                        discountLabel: `${step3CouponEval.appliedPercent}% OFF no Base Rate (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
+                        discountLabel:
+                          step3CouponEval.scope === 'INTERNATIONAL'
+                            ? `${step3CouponEval.appliedPercent}% OFF no pacote (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`
+                            : `${step3CouponEval.appliedPercent}% OFF nas diárias (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
                         benefitHeadline: step3CouponEval.benefitHeadline,
                       } : null;
                       const payload = { car: enrichedCar, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload, xrsInsurances: xrsInsurancesPayload, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, payerSplit, etoMarginPercent: zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin, driverAge, xrsLanguage, coupon: couponPayload, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
@@ -3317,7 +3326,9 @@ function VehiclesContent() {
                           Cupom <span className="font-mono bg-[#008d36] text-white px-2 py-0.5 rounded">{activeCoupon.code}</span> ativo: você economiza R$ {fmtPrice(step3CouponEval.discountBRL)} no aluguel!
                         </p>
                         <p className="text-xs text-emerald-800 mt-0.5">
-                          Desconto aplicado apenas no Base Rate ({step3CouponEval.appliedPercent}% OFF). Extras ou proteções adicionados abaixo entram pelo valor integral.
+                          {step3CouponEval.scope === 'INTERNATIONAL'
+                            ? `Desconto de ${step3CouponEval.appliedPercent}% aplicado no valor do pacote (${zeroExcessUpgrade ? 'Premium' : 'Básico'}). Extras adicionados abaixo entram pelo valor integral.`
+                            : `Desconto aplicado nas diárias (${step3CouponEval.appliedPercent}% OFF). Extras ou proteções adicionados abaixo entram pelo valor integral.`}
                         </p>
                       </div>
                     </div>
@@ -3395,12 +3406,15 @@ function VehiclesContent() {
                         baseRateNetLocal: step3CouponEval.baseRateLocal,
                         appliedMarkupBefore: step3CouponEval.appliedMarkupBefore,
                         effectiveMarkupAfter: step3CouponEval.effectiveMarkupAfter,
-                        requirePremiumForInternational: activeCoupon.requirePremiumForInternational !== false,
+                        requirePremiumForInternational: activeCoupon.requirePremiumForInternational === true,
                         isPremiumTariff: zeroExcessUpgrade,
                         maxDiscount: activeCoupon.maxDiscount ?? null,
                         nationalDiscountPercent: activeCoupon.nationalDiscountPercent ?? null,
                         internationalDiscountPercent: activeCoupon.internationalDiscountPercent ?? null,
-                        discountLabel: `${step3CouponEval.appliedPercent}% OFF no Base Rate (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
+                        discountLabel:
+                          step3CouponEval.scope === 'INTERNATIONAL'
+                            ? `${step3CouponEval.appliedPercent}% OFF no pacote (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`
+                            : `${step3CouponEval.appliedPercent}% OFF nas diárias (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
                         benefitHeadline: step3CouponEval.benefitHeadline,
                       } : null;
                       const payload = { car: { ...selectedCar, duration: bookingDurationDays }, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload2, xrsInsurances: xrsInsurancesPayload2, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, etoMarginPercent: zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin, driverAge, xrsLanguage, coupon: couponPayload2, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
@@ -3592,7 +3606,7 @@ function VehiclesContent() {
                             <div className="flex flex-wrap items-center gap-2 mb-1">
                               <h3 className="font-black text-gray-900 text-base md:text-lg">Proteção Premium — Franquia Zero</h3>
                               <span className="text-[9px] bg-[#e67e00] text-white px-2 py-0.5 rounded-full font-black uppercase">Recomendado</span>
-                              {activeCoupon && activeCouponScope === 'INTERNATIONAL' && activeCoupon.requirePremiumForInternational !== false && (
+                              {activeCoupon && activeCouponScope === 'INTERNATIONAL' && activeCoupon.requirePremiumForInternational === true && (
                                 <span className="text-[10px] bg-emerald-700 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
                                   🎟️ Obrigatória p/ cupom {activeCoupon.code}
                                 </span>

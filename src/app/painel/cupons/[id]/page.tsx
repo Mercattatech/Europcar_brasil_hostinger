@@ -56,7 +56,7 @@ export default function DetalheCupom() {
         setEditNat(d.nationalDiscountPercent != null ? String(d.nationalDiscountPercent) : "");
         setEditIntl(d.internationalDiscountPercent != null ? String(d.internationalDiscountPercent) : "");
         setEditMax(d.maxDiscount != null ? String(d.maxDiscount) : "");
-        setEditReqPremium(d.requirePremiumForInternational !== false);
+        setEditReqPremium(d.requirePremiumForInternational === true);
       }
       if (pRes && pRes.ok) {
         const pList = await pRes.json();
@@ -178,9 +178,9 @@ export default function DetalheCupom() {
           <h3 className="text-sm font-bold text-gray-400 uppercase">Detalhes & Regras</h3>
           {[
             { l: "Tipo", v: coupon.couponType },
-            { l: "Desconto Brasil (POA)", v: coupon.nationalDiscountPercent != null ? `${coupon.nationalDiscountPercent}% no Base Rate` : "Inativo (0%)" },
-            { l: "Desconto Internacional", v: coupon.internationalDiscountPercent != null ? `${coupon.internationalDiscountPercent}% abatido do markup` : "Inativo (0%)" },
-            { l: "Tarifa Premium (Ext.)", v: coupon.requirePremiumForInternational !== false ? "Obrigatória" : "Opcional" },
+            { l: "Desconto Brasil (POA)", v: coupon.nationalDiscountPercent != null ? `${coupon.nationalDiscountPercent}% nas diárias` : "Inativo (0%)" },
+            { l: "Desconto Internacional", v: coupon.internationalDiscountPercent != null ? `${coupon.internationalDiscountPercent}% no pacote (${coupon.requirePremiumForInternational === true ? "Tarifa Premium" : "Básico e Premium"})` : "Inativo (0%)" },
+            { l: "Tarifa Premium (Ext.)", v: coupon.requirePremiumForInternational === true ? "Obrigatória" : "Não obrigatória (Básico e Premium elegíveis)" },
             { l: "Parceiro", v: coupon.partner?.name || "Nenhum" },
             { l: "Campanha", v: coupon.campaign || "—" },
             { l: "Acumula", v: coupon.stackable ? "Sim" : "Não" },
@@ -278,7 +278,7 @@ export default function DetalheCupom() {
                   </div>
                   <label className="flex items-center gap-2 text-xs text-gray-300 pt-4 cursor-pointer">
                     <input type="checkbox" checked={editReqPremium} onChange={e => setEditReqPremium(e.target.checked)} className="w-4 h-4 accent-green-600" />
-                    <span>Exigir Tarifa Premium (Ext.)</span>
+                    <span>Restringir apenas à Tarifa Premium (Ext.)</span>
                   </label>
                 </div>
               </>

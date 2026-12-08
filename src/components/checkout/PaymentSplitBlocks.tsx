@@ -187,7 +187,9 @@ export default function PaymentSplitBlocks({
               🎉 Benefício ativo — Cupom {activeCoupon.code}
             </p>
             <p className="text-[11px] text-emerald-800 font-medium leading-snug">
-              Desconto de {activeCoupon.appliedPercent}% aplicado sobre o Base Rate (tarifa de locação).
+              {activeCoupon.scope === 'NATIONAL'
+                ? `Desconto de ${activeCoupon.appliedPercent}% aplicado nas diárias (Brasil).`
+                : `Desconto de ${activeCoupon.appliedPercent}% aplicado no pacote ${activeCoupon.isPremiumTariff ? 'Premium' : 'Básico'} pré-pago.`}
             </p>
           </div>
           <span className="text-xs font-black text-[#008d36] bg-white border border-emerald-200 rounded-lg px-2 py-1 shrink-0 whitespace-nowrap">
@@ -241,7 +243,7 @@ export default function PaymentSplitBlocks({
           {!hideOnlineDetail && activeCoupon && (
             <div className={`mt-2 pt-2 border-t border-emerald-100 flex items-center justify-between gap-2 ${textSize} text-[#008d36] font-bold`}>
               <span className="truncate">
-                🏷️ Cupom {activeCoupon.code} ({activeCoupon.appliedPercent}% no Base Rate)
+                🏷️ Cupom {activeCoupon.code} ({activeCoupon.appliedPercent}% {activeCoupon.scope === 'NATIONAL' ? 'nas diárias' : 'no pacote'})
               </span>
               <span className="shrink-0 whitespace-nowrap">-{formatBRL(activeCoupon.discountBRL)}</span>
             </div>

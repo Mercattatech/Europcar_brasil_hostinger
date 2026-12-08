@@ -120,7 +120,7 @@ export async function POST(req: Request) {
     const legacyDiscountValue = parseOptFloat(body.discountValue);
     const effectiveDiscountValue =
       internationalDiscountPercent ?? nationalDiscountPercent ?? legacyDiscountValue;
-    const requirePremium = body.requirePremiumForInternational !== false;
+    const requirePremium = body.requirePremiumForInternational === true;
     const applyBaseOnly = body.applyOnlyToBaseRate !== false;
 
     const baseData: any = {
