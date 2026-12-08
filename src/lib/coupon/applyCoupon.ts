@@ -7,7 +7,13 @@
  */
 
 import prisma from '@/lib/prisma';
-import { ensureCouponColumns, COUPON_USAGE_LEGACY_SELECT } from './ensureCouponColumns';
+import {
+  ensureCouponColumns,
+  COUPON_LEGACY_SELECT,
+  COUPON_USAGE_LEGACY_SELECT,
+  readCouponDualOverrides,
+  mergeCouponDualFields,
+} from './ensureCouponColumns';
 import { validateCoupon, ValidateCouponResult } from './validateCoupon';
 import type { CouponScope } from './couponPricing';
 
@@ -20,10 +26,13 @@ export interface ApplyCouponInput {
   orderValue: number;
   carCategory?: string;
   scope?: CouponScope;
+  stationCountry?: string;
+  pickupStation?: string;
   baseRateBRL?: number;
   appliedMarkupPercent?: number;
   isPremiumTariff?: boolean;
   discountAmountOverride?: number;
+  skipRevalidation?: boolean;
 }
 
 export interface ApplyCouponResult extends ValidateCouponResult {
@@ -49,32 +58,60 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
     orderValue,
     carCategory,
     scope,
+    stationCountry,
+    pickupStation,
     baseRateBRL,
     appliedMarkupPercent,
     isPremiumTariff,
     discountAmountOverride,
+    skipRevalidation,
   } = input;
 
   const caps = await ensureCouponColumns();
 
   // 1. Validar primeiro
-  const validation = await validateCoupon({
+  let validation = await validateCoupon({
     code,
     customerEmail,
     orderValue,
     carCategory,
     scope,
+    stationCountry,
+    pickupStation,
     baseRateBRL,
     appliedMarkupPercent,
     isPremiumTariff,
   });
+
+  if ((!validation.valid || !validation.eligible) && skipRevalidation) {
+    // Caso o checkout já tenha validado e concluído pagamento/reserva, evita falhar na rechecagem pós-pagamento
+    const upperCode = code.toUpperCase().trim();
+    const rawCpn: any = caps.hasCouponDualColumns
+      ? await prisma.coupon.findUnique({ where: { code: upperCode }, include: { partner: true } })
+      : await prisma.coupon.findUnique({
+          where: { code: upperCode },
+          select: { ...COUPON_LEGACY_SELECT, partner: true },
+        });
+    if (rawCpn) {
+      const mergedCpn: any = caps.hasCouponDualColumns
+        ? rawCpn
+        : mergeCouponDualFields(rawCpn, await readCouponDualOverrides());
+      validation = {
+        ...validation,
+        valid: true,
+        eligible: true,
+        coupon: mergedCpn,
+        partner: mergedCpn.partner || undefined,
+      };
+    }
+  }
 
   if (!validation.valid || !validation.eligible) {
     return { ...validation };
   }
 
   const coupon = validation.coupon!;
-  const partner = validation.partner;
+  const partner = validation.partner || coupon.partner || null;
   const effectiveDiscount =
     typeof discountAmountOverride === 'number' && discountAmountOverride >= 0
       ? Math.round(Math.min(discountAmountOverride, orderValue) * 100) / 100

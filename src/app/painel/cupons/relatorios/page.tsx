@@ -1,37 +1,81 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 
 const reportTypes = [
-  { value: "coupons", label: "Cupons", icon: "🎟️", desc: "Todos os cupons com estatísticas" },
-  { value: "partners", label: "Parceiros", icon: "🤝", desc: "Parceiros com vendas e comissões" },
-  { value: "sales", label: "Vendas por Cupom", icon: "📋", desc: "Histórico de utilizações de cupom" },
-  { value: "commissions", label: "Comissões", icon: "💸", desc: "Comissões por parceiro" },
+  { value: "sales", label: "Vendas por Cupom", icon: "📋", desc: "Histórico de vendas filtrável por cupom, parceiro e período" },
+  { value: "commissions", label: "Comissões", icon: "💸", desc: "Comissões por parceiro, influenciador ou cupom" },
+  { value: "coupons", label: "Cupons", icon: "🎟️", desc: "Todos os cupons com estatísticas e usos" },
+  { value: "partners", label: "Parceiros", icon: "🤝", desc: "Parceiros e influenciadores com vendas e comissões" },
 ];
 
+const partnerTypes: Record<string, string> = {
+  INFLUENCER: "Influenciador",
+  AFFILIATE: "Afiliado",
+  COMPANY: "Empresa",
+  INDIVIDUAL: "Pessoa Física",
+  EMPLOYEE: "Colaborador",
+  AMBASSADOR: "Embaixador",
+  REPRESENTATIVE: "Representante",
+  OTHER: "Outro",
+};
+
 export default function RelatoriosPage() {
-  const [type, setType] = useState("coupons");
+  const [type, setType] = useState("sales");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [couponId, setCouponId] = useState("ALL");
+  const [partnerId, setPartnerId] = useState("ALL");
+  const [partnerType, setPartnerType] = useState("ALL");
+  const [couponsList, setCouponsList] = useState<any[]>([]);
+  const [partnersList, setPartnersList] = useState<any[]>([]);
   const [preview, setPreview] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  const buildUrl = (format: string) => {
+  useEffect(() => {
+    Promise.all([
+      fetch("/api/coupons", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch("/api/partners", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+    ]).then(([c, p]) => {
+      setCouponsList(Array.isArray(c) ? c : []);
+      setPartnersList(Array.isArray(p) ? p : []);
+    });
+  }, []);
+
+  const buildUrl = useCallback((format: string) => {
     const params = new URLSearchParams({ type, format });
     if (from) params.set("from", from);
     if (to) params.set("to", to);
+    if (couponId && couponId !== "ALL") params.set("couponId", couponId);
+    if (partnerId && partnerId !== "ALL") params.set("partnerId", partnerId);
+    if (partnerType && partnerType !== "ALL") params.set("partnerType", partnerType);
     return `/api/coupons/reports?${params}`;
-  };
+  }, [type, from, to, couponId, partnerId, partnerType]);
 
-  const handlePreview = async () => {
+  const handlePreview = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
-      const res = await fetch(buildUrl("json"));
+      const res = await fetch(buildUrl("json"), { cache: "no-store" });
       const data = await res.json();
-      setPreview(data);
-    } catch { setPreview(null); }
-    setLoading(false);
-  };
+      if (!res.ok) {
+        setError(data?.error || "Erro ao carregar relatório.");
+        setPreview(null);
+      } else {
+        setPreview(data);
+      }
+    } catch {
+      setError("Erro de conexão ao gerar relatório.");
+      setPreview(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [buildUrl]);
+
+  useEffect(() => {
+    handlePreview();
+  }, [handlePreview]);
 
   const handleExportCSV = () => {
     window.open(buildUrl("csv"), "_blank");
@@ -109,7 +153,34 @@ export default function RelatoriosPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-end gap-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="text-xs font-bold text-gray-400 block mb-1">Cupom</label>
+            <select value={couponId} onChange={e => setCouponId(e.target.value)} className={inputCls}>
+              <option value="ALL">Todos os cupons</option>
+              {couponsList.map((c: any) => (
+                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-400 block mb-1">Parceiro / Influenciador</label>
+            <select value={partnerId} onChange={e => setPartnerId(e.target.value)} className={inputCls}>
+              <option value="ALL">Todos os parceiros</option>
+              {partnersList.map((p: any) => (
+                <option key={p.id} value={p.id}>{p.name} ({partnerTypes[p.type] || p.type})</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-400 block mb-1">Tipo</label>
+            <select value={partnerType} onChange={e => setPartnerType(e.target.value)} className={inputCls}>
+              <option value="ALL">Todos os tipos</option>
+              {Object.entries(partnerTypes).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
           <div>
             <label className="text-xs font-bold text-gray-400 block mb-1">De</label>
             <input type="date" value={from} onChange={e => setFrom(e.target.value)} className={inputCls} />
@@ -129,13 +200,14 @@ export default function RelatoriosPage() {
               "🔍 Visualizar Relatório"
             )}
           </button>
-          {(from || to) && (
-            <button onClick={() => { setFrom(""); setTo(""); }}
+          {(from || to || couponId !== "ALL" || partnerId !== "ALL" || partnerType !== "ALL") && (
+            <button onClick={() => { setFrom(""); setTo(""); setCouponId("ALL"); setPartnerId("ALL"); setPartnerType("ALL"); }}
               className="bg-gray-800 hover:bg-gray-700 text-gray-400 hover:text-white px-4 py-2.5 rounded-xl text-xs font-bold">
-              Limpar Datas
+              Limpar Filtros
             </button>
           )}
         </div>
+        {error && <p className="text-xs text-red-400 font-semibold">{error}</p>}
       </div>
 
       {/* Summary KPI Cards when preview is loaded */}

@@ -57,23 +57,35 @@ export default function ListaCupons() {
     const statusMap: Record<string, string> = {
       activate: "ACTIVE", pause: "PAUSED", close: "CLOSED",
     };
-    if (action === "delete") {
-      if (!confirm("Tem certeza que deseja encerrar este cupom?")) return;
-      await fetch(`/api/coupons/${id}`, { method: "DELETE" });
-    } else if (action === "duplicate") {
-      const coupon = coupons.find(c => c.id === id);
-      if (!coupon) return;
-      await fetch("/api/coupons", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...coupon, code: coupon.code + "_COPIA", name: coupon.name + " (Cópia)", status: "DRAFT", id: undefined }),
-      });
-    } else {
-      await fetch(`/api/coupons/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: statusMap[action] }),
-      });
+    try {
+      let res: Response;
+      if (action === "permanent_delete") {
+        if (!confirm("Excluir definitivamente este cupom? Todo o histórico de utilizações e comissões dele será apagado.")) return;
+        res = await fetch(`/api/coupons/${id}?permanent=true`, { method: "DELETE" });
+      } else if (action === "close_coupon") {
+        if (!confirm("Tem certeza que deseja encerrar este cupom?")) return;
+        res = await fetch(`/api/coupons/${id}`, { method: "DELETE" });
+      } else if (action === "duplicate") {
+        const coupon = coupons.find(c => c.id === id);
+        if (!coupon) return;
+        res = await fetch("/api/coupons", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...coupon, code: coupon.code + "_COPIA", name: coupon.name + " (Cópia)", status: "DRAFT", id: undefined }),
+        });
+      } else {
+        res = await fetch(`/api/coupons/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: statusMap[action] }),
+        });
+      }
+      if (!res.ok) {
+        const errD = await res.json().catch(() => ({}));
+        alert(errD?.error || "Não foi possível concluir a ação.");
+      }
+    } catch {
+      alert("Erro de conexão ao executar ação.");
     }
     fetchCoupons();
   };
@@ -164,7 +176,10 @@ export default function ListaCupons() {
                           {c.status === "ACTIVE" && <button onClick={() => handleAction(c.id, "pause")} className="text-[11px] font-bold text-amber-400 hover:text-amber-300 px-1.5 py-0.5 rounded bg-amber-600/10">Pausar</button>}
                           {c.status === "PAUSED" && <button onClick={() => handleAction(c.id, "activate")} className="text-[11px] font-bold text-green-400 hover:text-green-300 px-1.5 py-0.5 rounded bg-green-600/10">Reativar</button>}
                           <button onClick={() => handleAction(c.id, "duplicate")} className="text-[11px] font-bold text-blue-400 hover:text-blue-300 px-1.5 py-0.5 rounded bg-blue-600/10">Duplicar</button>
-                          <button onClick={() => handleAction(c.id, "delete")} className="text-[11px] font-bold text-red-400 hover:text-red-300 px-1.5 py-0.5 rounded bg-red-600/10">Encerrar</button>
+                          {c.status !== "CLOSED" && (
+                            <button onClick={() => handleAction(c.id, "close_coupon")} className="text-[11px] font-bold text-orange-400 hover:text-orange-300 px-1.5 py-0.5 rounded bg-orange-600/10">Encerrar</button>
+                          )}
+                          <button onClick={() => handleAction(c.id, "permanent_delete")} className="text-[11px] font-bold text-red-400 hover:text-red-300 px-1.5 py-0.5 rounded bg-red-600/10">Excluir</button>
                         </div>
                       </td>
                     </tr>

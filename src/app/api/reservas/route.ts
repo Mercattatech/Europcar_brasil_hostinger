@@ -264,6 +264,8 @@ export async function POST(request: Request) {
         Number(bookingData?.coupon?.baseRateNetBRL) ||
         Number(bookingData?.car?.standardBaseNetBRL) ||
         Number(bookingData?.car?.totalRateEstimateInBookingCurrency) ||
+        Number(bookingData?.car?.totalRateEstimate) ||
+        ((Number(paymentData?.amountInCents) || 0) / 100) ||
         0;
       const couponMarkupPct = Number(
         bookingData?.etoMarginPercent ??
@@ -1130,20 +1132,30 @@ export async function POST(request: Request) {
          // Registra uso do cupom e auditoria após reserva salva
          if (verifiedCoupon?.eligible && verifiedCouponData?.code) {
            try {
-             await applyCoupon({
+             const paidOrTotalOrderValue = Math.max(
+               couponBaseBRL,
+               (Number(paymentData?.amountInCents) || 0) / 100
+             );
+             const applyResult = await applyCoupon({
                code: verifiedCouponData.code,
                customerEmail: customerData?.email || '',
                customerName: `${customerData?.nome || ''} ${customerData?.sobrenome || ''}`.trim() || undefined,
                reservationId: localRes.id,
                resNumber: localRes.resNumber || undefined,
-               orderValue: couponBaseBRL,
+               orderValue: paidOrTotalOrderValue,
                carCategory: checkCategory,
                scope: verifiedCoupon.scope,
+               stationCountry: bookingData?.stationCountry,
+               pickupStation: checkPickupStation,
                baseRateBRL: couponBaseBRL,
                appliedMarkupPercent: couponMarkupPct,
                isPremiumTariff: isPremiumTariffForCoupon,
                discountAmountOverride: Number(verifiedCouponData.discountBRL) || verifiedCoupon.discountAmount,
+               skipRevalidation: true,
              });
+             console.log(
+               `[reservas] 🎟️ applyCoupon(${verifiedCouponData.code}, res=${localRes.resNumber}): usageId=${applyResult.usageId || 'none'} commissionId=${applyResult.commissionId || 'none'} err=${applyResult.errorCode || 'none'}`
+             );
            } catch (couponLogErr: any) {
              console.warn('[reservas] Falha ao registrar uso do cupom (reserva mantida):', couponLogErr?.message);
            }

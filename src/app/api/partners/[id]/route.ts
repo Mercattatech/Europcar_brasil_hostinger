@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import {
+  ensureCouponColumns,
+  COUPON_LEGACY_SELECT,
+  COUPON_USAGE_LEGACY_SELECT,
+} from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
 // GET /api/partners/[id] — Detalhe 360° do parceiro
@@ -10,50 +15,64 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const partner = await prisma.partner.findUnique({
-    where: { id: params.id },
-    include: {
-      coupons: { orderBy: { createdAt: 'desc' } },
-      couponUsages: { orderBy: { usedAt: 'desc' }, take: 100 },
-      commissions: { orderBy: { createdAt: 'desc' }, take: 100 },
-      _count: { select: { coupons: true, couponUsages: true, commissions: true } },
-    },
-  });
+  try {
+    await ensureCouponColumns();
 
-  if (!partner) {
-    return NextResponse.json({ error: 'Parceiro não encontrado' }, { status: 404 });
+    const partner = await prisma.partner.findUnique({
+      where: { id: params.id },
+      include: {
+        coupons: {
+          select: COUPON_LEGACY_SELECT,
+          orderBy: { createdAt: 'desc' },
+        },
+        couponUsages: {
+          select: COUPON_USAGE_LEGACY_SELECT,
+          orderBy: { usedAt: 'desc' },
+          take: 100,
+        },
+        commissions: { orderBy: { createdAt: 'desc' }, take: 100 },
+        _count: { select: { coupons: true, couponUsages: true, commissions: true } },
+      },
+    });
+
+    if (!partner) {
+      return NextResponse.json({ error: 'Parceiro não encontrado' }, { status: 404 });
+    }
+
+    // Agregar stats
+    const salesAgg = await prisma.couponUsage.aggregate({
+      where: { partnerId: partner.id, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+      _sum: { originalValue: true, discountAmount: true, finalValue: true, commissionAmount: true },
+      _avg: { finalValue: true },
+    });
+
+    const commPaid = await prisma.commission.aggregate({
+      where: { partnerId: partner.id, status: 'PAID' },
+      _sum: { amount: true },
+    });
+
+    const commPending = await prisma.commission.aggregate({
+      where: { partnerId: partner.id, status: { in: ['FORECAST', 'PENDING', 'RELEASED'] } },
+      _sum: { amount: true },
+    });
+
+    return NextResponse.json({
+      ...partner,
+      stats: {
+        totalCoupons: partner._count.coupons,
+        totalSales: partner._count.couponUsages,
+        revenue: salesAgg._sum.finalValue || 0,
+        discount: salesAgg._sum.discountAmount || 0,
+        ticketMedio: salesAgg._avg.finalValue || 0,
+        commissionTotal: salesAgg._sum.commissionAmount || 0,
+        commissionPaid: commPaid._sum.amount || 0,
+        commissionPending: commPending._sum.amount || 0,
+      },
+    });
+  } catch (err: any) {
+    console.error('[GET /api/partners/[id]] Erro:', err);
+    return NextResponse.json({ error: err?.message || 'Erro ao carregar parceiro.' }, { status: 500 });
   }
-
-  // Agregar stats
-  const salesAgg = await prisma.couponUsage.aggregate({
-    where: { partnerId: partner.id, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
-    _sum: { originalValue: true, discountAmount: true, finalValue: true, commissionAmount: true },
-    _avg: { finalValue: true },
-  });
-
-  const commPaid = await prisma.commission.aggregate({
-    where: { partnerId: partner.id, status: 'PAID' },
-    _sum: { amount: true },
-  });
-
-  const commPending = await prisma.commission.aggregate({
-    where: { partnerId: partner.id, status: { in: ['FORECAST', 'PENDING', 'RELEASED'] } },
-    _sum: { amount: true },
-  });
-
-  return NextResponse.json({
-    ...partner,
-    stats: {
-      totalCoupons: partner._count.coupons,
-      totalSales: partner._count.couponUsages,
-      revenue: salesAgg._sum.finalValue || 0,
-      discount: salesAgg._sum.discountAmount || 0,
-      ticketMedio: salesAgg._avg.finalValue || 0,
-      commissionTotal: salesAgg._sum.commissionAmount || 0,
-      commissionPaid: commPaid._sum.amount || 0,
-      commissionPending: commPending._sum.amount || 0,
-    },
-  });
 }
 
 // PUT /api/partners/[id] — Editar parceiro
@@ -93,9 +112,14 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
         ...(body.bankHolderDoc !== undefined && { bankHolderDoc: body.bankHolderDoc }),
         ...(body.commissionEnabled !== undefined && { commissionEnabled: body.commissionEnabled }),
         ...(body.commissionType !== undefined && { commissionType: body.commissionType }),
-        ...(body.commissionValue !== undefined && { commissionValue: body.commissionValue ? parseFloat(body.commissionValue) : null }),
+        ...(body.commissionValue !== undefined && {
+          commissionValue:
+            body.commissionValue === '' || body.commissionValue === null
+              ? null
+              : parseFloat(String(body.commissionValue)),
+        }),
         ...(body.commissionBase !== undefined && { commissionBase: body.commissionBase }),
-        ...(body.commissionReleaseDelayDays !== undefined && { commissionReleaseDelayDays: parseInt(body.commissionReleaseDelayDays) }),
+        ...(body.commissionReleaseDelayDays !== undefined && { commissionReleaseDelayDays: parseInt(String(body.commissionReleaseDelayDays)) || 7 }),
         ...(body.status !== undefined && { status: body.status }),
       },
     });
@@ -104,5 +128,47 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   } catch (err: any) {
     console.error('[PUT /api/partners/[id]] Erro:', err);
     return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+// DELETE /api/partners/[id] — Excluir parceiro/influenciador
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Exclusão de parceiro ${params.id}`);
+  if (stepUpErr) return stepUpErr;
+
+  try {
+    const existing = await prisma.partner.findUnique({
+      where: { id: params.id },
+      select: { id: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Parceiro não encontrado' }, { status: 404 });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.coupon.updateMany({
+        where: { partnerId: params.id },
+        data: { partnerId: null },
+      });
+      await tx.couponUsage.updateMany({
+        where: { partnerId: params.id },
+        data: { partnerId: null },
+      });
+      await tx.referralEvent.updateMany({
+        where: { partnerId: params.id },
+        data: { partnerId: null },
+      });
+      await tx.commission.deleteMany({
+        where: { partnerId: params.id },
+      });
+      await tx.partner.delete({
+        where: { id: params.id },
+      });
+    });
+
+    return NextResponse.json({ ok: true, deleted: true });
+  } catch (err: any) {
+    console.error('[DELETE /api/partners/[id]] Erro:', err);
+    return NextResponse.json({ error: err?.message || 'Erro ao excluir parceiro.' }, { status: 500 });
   }
 }

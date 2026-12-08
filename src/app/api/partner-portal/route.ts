@@ -9,6 +9,11 @@ import {
   verifyChallengeCode,
   verifyPartnerPortalCookie,
 } from '@/lib/security/twoFactor';
+import {
+  ensureCouponColumns,
+  readCouponDualOverrides,
+  mergeCouponDualFields,
+} from '@/lib/coupon/ensureCouponColumns';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,17 +26,22 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Token não fornecido' }, { status: 401 });
   }
 
-  const partner = await prisma.partner.findUnique({
-    where: { referralToken: token },
-    include: {
-      coupons: {
-        where: { status: { in: ['ACTIVE', 'PAUSED', 'EXPIRED'] } },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          id: true, code: true, name: true, discountType: true, discountValue: true,
-          status: true, currentUses: true, maxUses: true, createdAt: true,
+  try {
+    const caps = await ensureCouponColumns();
+    const overrides = caps.hasCouponDualColumns ? {} : await readCouponDualOverrides();
+
+    const partner = await prisma.partner.findUnique({
+      where: { referralToken: token },
+      include: {
+        coupons: {
+          where: { status: { in: ['ACTIVE', 'PAUSED', 'EXPIRED'] } },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true, code: true, name: true, discountType: true, discountValue: true,
+            status: true, currentUses: true, maxUses: true, createdAt: true,
+            ...(caps.hasCouponDualColumns ? { nationalDiscountPercent: true, internationalDiscountPercent: true, requirePremiumForInternational: true } : {}),
+          },
         },
-      },
       couponUsages: {
         orderBy: { usedAt: 'desc' },
         take: 50,
@@ -98,7 +108,7 @@ export async function GET(req: Request) {
       commissionType: partner.commissionType,
       commissionValue: partner.commissionValue,
     },
-    coupons: partner.coupons,
+    coupons: partner.coupons.map((c: any) => caps.hasCouponDualColumns ? c : mergeCouponDualFields(c, overrides)),
     sales: partner.couponUsages,
     commissions: partner.commissions,
     stats: {
@@ -110,6 +120,10 @@ export async function GET(req: Request) {
       commissionPending: commPending._sum.amount || 0,
     },
   });
+  } catch (err: any) {
+    console.error('[GET /api/partner-portal] Erro:', err);
+    return NextResponse.json({ error: err?.message || 'Erro ao carregar portal do parceiro.' }, { status: 500 });
+  }
 }
 
 // POST /api/partner-portal — Solicita e valida código 2FA por e-mail do parceiro

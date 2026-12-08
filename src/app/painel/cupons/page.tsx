@@ -23,16 +23,43 @@ export default function CuponsDashboard() {
   const [coupons, setCoupons] = useState<any[]>([]);
   const [partners, setPartners] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
 
-  useEffect(() => {
-    Promise.all([
+  const loadDashboard = () => {
+    return Promise.all([
       fetch("/api/coupons", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
       fetch("/api/partners", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
     ]).then(([c, p]) => {
       setCoupons(Array.isArray(c) ? c : []);
       setPartners(Array.isArray(p) ? p : []);
-    }).finally(() => setLoading(false));
+    });
+  };
+
+  useEffect(() => {
+    loadDashboard().finally(() => setLoading(false));
   }, []);
+
+  const handleSyncUsages = async () => {
+    setSyncing(true);
+    setSyncMsg("");
+    try {
+      const res = await fetch("/api/coupons/sync-usages", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setSyncMsg(`❌ ${data?.error || "Erro ao sincronizar vendas."}`);
+      } else {
+        setSyncMsg(
+          `✅ Sincronização concluída: ${data.syncedUsages || 0} venda(s) e ${data.syncedCommissions || 0} comissão(ões) vinculada(s) (${data.scanned || 0} reservas analisadas).`
+        );
+        await loadDashboard();
+      }
+    } catch {
+      setSyncMsg("❌ Erro de conexão ao sincronizar.");
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -83,6 +110,14 @@ export default function CuponsDashboard() {
           <p className="text-sm text-gray-400 mt-1">Central de cupons, afiliados e acompanhamento de vendas</p>
         </div>
         <div className="flex gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleSyncUsages}
+            disabled={syncing}
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 font-bold px-4 py-2.5 rounded-xl text-sm transition-colors disabled:opacity-50"
+          >
+            {syncing ? "Sincronizando..." : "🔄 Sincronizar Vendas & Comissões"}
+          </button>
           <Link href="/painel/cupons/novo" className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2.5 rounded-xl text-sm transition-colors">
             + Novo Cupom
           </Link>
@@ -91,6 +126,12 @@ export default function CuponsDashboard() {
           </Link>
         </div>
       </div>
+
+      {syncMsg && (
+        <div className={`rounded-xl px-4 py-3 text-sm font-medium border ${syncMsg.startsWith("✅") ? "bg-emerald-950/60 border-emerald-700/60 text-emerald-300" : "bg-red-950/60 border-red-700/60 text-red-300"}`}>
+          {syncMsg}
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex gap-2 flex-wrap">
@@ -196,7 +237,7 @@ export default function CuponsDashboard() {
               <tr className="text-[11px] text-gray-500 uppercase tracking-wider border-b border-gray-800">
                 <th className="text-left py-3 px-2">Código</th>
                 <th className="text-left py-3 px-2">Nome</th>
-                <th className="text-left py-3 px-2">Tipo</th>
+                <th className="text-left py-3 px-2">Parceiro</th>
                 <th className="text-left py-3 px-2">Desconto</th>
                 <th className="text-left py-3 px-2">Usos</th>
                 <th className="text-left py-3 px-2">Receita</th>
@@ -207,7 +248,11 @@ export default function CuponsDashboard() {
             <tbody>
               {coupons.slice(0, 10).map(c => {
                 const badge = statusBadge[c.status] || statusBadge.CLOSED;
-                const discountLabel = c.discountType === "PERCENTAGE" ? `${c.discountValue}%`
+                const hasDual = c.nationalDiscountPercent != null || c.internationalDiscountPercent != null;
+                const discountLabel = c.discountType === "PERCENTAGE"
+                  ? (hasDual
+                      ? `🇧🇷 ${c.nationalDiscountPercent ?? 0}% · 🌍 ${c.internationalDiscountPercent ?? 0}%`
+                      : `${c.discountValue ?? 0}%`)
                   : c.discountType === "FIXED_VALUE" ? fmtBRL(c.discountValue || 0)
                   : "Grátis";
                 return (

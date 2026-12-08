@@ -27,8 +27,12 @@ export default function DetalheCupom() {
   const params = useParams();
   const id = params.id as string;
   const [coupon, setCoupon] = useState<any>(null);
+  const [partners, setPartners] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"stats" | "usages" | "history">("stats");
+  const [editName, setEditName] = useState("");
+  const [editCampaign, setEditCampaign] = useState("");
+  const [editPartnerId, setEditPartnerId] = useState("");
   const [editNat, setEditNat] = useState("");
   const [editIntl, setEditIntl] = useState("");
   const [editMax, setEditMax] = useState("");
@@ -39,14 +43,24 @@ export default function DetalheCupom() {
   const fetchCoupon = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/coupons/${id}`, { cache: "no-store" });
+      const [res, pRes] = await Promise.all([
+        fetch(`/api/coupons/${id}`, { cache: "no-store" }),
+        fetch("/api/partners", { cache: "no-store" }).catch(() => null),
+      ]);
       if (res.ok) {
         const d = await res.json();
         setCoupon(d);
+        setEditName(d.name || "");
+        setEditCampaign(d.campaign || "");
+        setEditPartnerId(d.partnerId || "");
         setEditNat(d.nationalDiscountPercent != null ? String(d.nationalDiscountPercent) : "");
         setEditIntl(d.internationalDiscountPercent != null ? String(d.internationalDiscountPercent) : "");
         setEditMax(d.maxDiscount != null ? String(d.maxDiscount) : "");
         setEditReqPremium(d.requirePremiumForInternational !== false);
+      }
+      if (pRes && pRes.ok) {
+        const pList = await pRes.json();
+        if (Array.isArray(pList)) setPartners(pList);
       }
     } catch {
       setCoupon(null);
@@ -64,6 +78,9 @@ export default function DetalheCupom() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          name: editName.trim() || coupon?.code,
+          campaign: editCampaign.trim() || null,
+          partnerId: editPartnerId || null,
           nationalDiscountPercent: editNat === "" ? null : parseFloat(editNat),
           internationalDiscountPercent: editIntl === "" ? null : parseFloat(editIntl),
           maxDiscount: editMax === "" ? null : parseFloat(editMax),
@@ -71,7 +88,7 @@ export default function DetalheCupom() {
         }),
       });
       if (res.ok) {
-        setRulesMsg("✅ Regras atualizadas com sucesso!");
+        setRulesMsg("✅ Cupom e vínculos atualizados com sucesso!");
         await fetchCoupon();
       } else {
         const d = await res.json().catch(() => ({}));
@@ -87,6 +104,17 @@ export default function DetalheCupom() {
 
   const handleAction = async (action: string) => {
     const statusMap: Record<string, string> = { activate: "ACTIVE", pause: "PAUSED", close: "CLOSED" };
+    if (action === "permanent_delete") {
+      if (!confirm("Excluir definitivamente este cupom? Todo o histórico e utilizações vinculados serão removidos.")) return;
+      const res = await fetch(`/api/coupons/${id}?permanent=true`, { method: "DELETE" });
+      if (res.ok) {
+        router.push("/painel/cupons/lista");
+      } else {
+        const d = await res.json().catch(() => ({}));
+        alert(d?.error || "Erro ao excluir cupom.");
+      }
+      return;
+    }
     if (action === "close" && !confirm("Encerrar este cupom?")) return;
     await fetch(`/api/coupons/${id}`, {
       method: "PUT",
@@ -123,7 +151,8 @@ export default function DetalheCupom() {
           {coupon.status === "DRAFT" && <button onClick={() => handleAction("activate")} className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2 rounded-xl text-sm">✅ Ativar</button>}
           {coupon.status === "ACTIVE" && <button onClick={() => handleAction("pause")} className="bg-amber-600 hover:bg-amber-700 text-white font-bold px-4 py-2 rounded-xl text-sm">⏸️ Pausar</button>}
           {coupon.status === "PAUSED" && <button onClick={() => handleAction("activate")} className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2 rounded-xl text-sm">▶ Reativar</button>}
-          {coupon.status !== "CLOSED" && <button onClick={() => handleAction("close")} className="bg-red-700 hover:bg-red-600 text-white font-bold px-4 py-2 rounded-xl text-sm">🛑 Encerrar</button>}
+          {coupon.status !== "CLOSED" && <button onClick={() => handleAction("close")} className="bg-orange-700 hover:bg-orange-600 text-white font-bold px-4 py-2 rounded-xl text-sm">🛑 Encerrar</button>}
+          <button onClick={() => handleAction("permanent_delete")} className="bg-red-700 hover:bg-red-600 text-white font-bold px-4 py-2 rounded-xl text-sm">🗑️ Excluir Cupom</button>
         </div>
       </div>
 
@@ -164,40 +193,86 @@ export default function DetalheCupom() {
               <span className="text-sm font-bold text-white">{item.v}</span>
             </div>
           ))}
-          {coupon.discountType === "PERCENTAGE" && (
-            <form onSubmit={handleSaveRules} className="mt-4 pt-4 border-t border-gray-800 space-y-3">
-              <h4 className="text-xs font-bold text-green-400 uppercase">Configurar Percentuais Nacional × Internacional</h4>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] text-gray-400 block mb-1">🇧🇷 Nacional (%)</label>
-                  <input type="number" step="0.01" min="0" max="100" value={editNat} onChange={e => setEditNat(e.target.value)}
-                    className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="0" />
-                </div>
-                <div>
-                  <label className="text-[11px] text-gray-400 block mb-1">🌍 Internacional (%)</label>
-                  <input type="number" step="0.01" min="0" max="100" value={editIntl} onChange={e => setEditIntl(e.target.value)}
-                    className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="0" />
-                </div>
+          <form onSubmit={handleSaveRules} className="mt-4 pt-4 border-t border-gray-800 space-y-3">
+            <h4 className="text-xs font-bold text-green-400 uppercase">Editar Cupom, Parceiro & Percentuais</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] text-gray-400 block mb-1">Nome interno</label>
+                <input type="text" value={editName} onChange={e => setEditName(e.target.value)}
+                  className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-600" />
               </div>
-              <div className="grid grid-cols-2 gap-3 items-center">
-                <div>
-                  <label className="text-[11px] text-gray-400 block mb-1">Teto máx. (R$)</label>
-                  <input type="number" step="0.01" min="0" value={editMax} onChange={e => setEditMax(e.target.value)}
-                    className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="Sem teto" />
+              <div>
+                <label className="text-[11px] text-gray-400 block mb-1">Campanha</label>
+                <input type="text" value={editCampaign} onChange={e => setEditCampaign(e.target.value)}
+                  className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-600" placeholder="Opcional" />
+              </div>
+            </div>
+            <div>
+              <label className="text-[11px] text-gray-400 block mb-1">Parceiro / Influenciador vinculado (para gerar comissão)</label>
+              <select value={editPartnerId} onChange={e => setEditPartnerId(e.target.value)}
+                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-600">
+                <option value="">Sem parceiro vinculado (não gera comissão)</option>
+                {partners.map((p: any) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.type}){p.commissionEnabled ? ` · ${p.commissionType === "PERCENTAGE" ? `${p.commissionValue}%` : fmtBRL(p.commissionValue || 0)}` : " · comissão inativa"}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {coupon.partner ? (
+              <div className={`rounded-lg p-3 text-xs border ${coupon.partner.commissionEnabled ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300" : "bg-amber-950/40 border-amber-800/60 text-amber-300"}`}>
+                {coupon.partner.commissionEnabled ? (
+                  <span>
+                    💸 Comissão ativa em <strong>{coupon.partner.name}</strong>:{" "}
+                    <strong>{coupon.partner.commissionType === "PERCENTAGE" ? `${coupon.partner.commissionValue}%` : fmtBRL(coupon.partner.commissionValue || 0)}</strong> ({coupon.partner.commissionBase}).{" "}
+                    <Link href={`/painel/cupons/parceiros/${coupon.partner.id}?edit=1`} className="underline font-bold ml-1">Ajustar comissão →</Link>
+                  </span>
+                ) : (
+                  <span>
+                    ⚠️ O parceiro <strong>{coupon.partner.name}</strong> está com comissão desativada.{" "}
+                    <Link href={`/painel/cupons/parceiros/${coupon.partner.id}?edit=1`} className="underline font-bold ml-1">Ativar comissão no parceiro →</Link>
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-lg p-3 text-xs bg-amber-950/40 border border-amber-800/60 text-amber-300">
+                ℹ️ Atenção: <strong>% Nacional / % Internacional</strong> acima é o <strong>desconto para o cliente</strong>. A comissão do influenciador é configurada no cadastro do Parceiro e vinculada acima.
+              </div>
+            )}
+            {coupon.discountType === "PERCENTAGE" && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-gray-400 block mb-1">🇧🇷 Desconto Brasil POA (%)</label>
+                    <input type="number" step="0.01" min="0" max="100" value={editNat} onChange={e => setEditNat(e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="0" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-gray-400 block mb-1">🌍 Desconto Internacional (%)</label>
+                    <input type="number" step="0.01" min="0" max="100" value={editIntl} onChange={e => setEditIntl(e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="0" />
+                  </div>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-gray-300 pt-4 cursor-pointer">
-                  <input type="checkbox" checked={editReqPremium} onChange={e => setEditReqPremium(e.target.checked)} className="w-4 h-4 accent-green-600" />
-                  <span>Exigir Tarifa Premium (Ext.)</span>
-                </label>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <button type="submit" disabled={savingRules} className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2 rounded-lg text-xs disabled:opacity-50">
-                  {savingRules ? "Salvando..." : "Salvar Percentuais"}
-                </button>
-                {rulesMsg && <span className="text-xs text-emerald-400">{rulesMsg}</span>}
-              </div>
-            </form>
-          )}
+                <div className="grid grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="text-[11px] text-gray-400 block mb-1">Teto máx. (R$)</label>
+                    <input type="number" step="0.01" min="0" value={editMax} onChange={e => setEditMax(e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white font-mono outline-none focus:border-green-600" placeholder="Sem teto" />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-gray-300 pt-4 cursor-pointer">
+                    <input type="checkbox" checked={editReqPremium} onChange={e => setEditReqPremium(e.target.checked)} className="w-4 h-4 accent-green-600" />
+                    <span>Exigir Tarifa Premium (Ext.)</span>
+                  </label>
+                </div>
+              </>
+            )}
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button type="submit" disabled={savingRules} className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2 rounded-lg text-xs disabled:opacity-50">
+                {savingRules ? "Salvando..." : "Salvar Alterações"}
+              </button>
+              {rulesMsg && <span className="text-xs text-emerald-400">{rulesMsg}</span>}
+            </div>
+          </form>
         </div>
         <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-3">
           <h3 className="text-sm font-bold text-gray-400 uppercase">Período & Link</h3>

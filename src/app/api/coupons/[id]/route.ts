@@ -6,6 +6,7 @@ import {
   ensureCouponColumns,
   COUPON_LEGACY_SELECT,
   COUPON_USAGE_LEGACY_SELECT,
+  COUPON_DUAL_OVERRIDES_KEY,
   readCouponDualOverrides,
   saveCouponDualOverride,
   mergeCouponDualFields,
@@ -231,9 +232,14 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 }
 
-// DELETE /api/coupons/[id] — Excluir cupom (soft: status CLOSED)
+// DELETE /api/coupons/[id] — Encerrar (CLOSED) ou Excluir definitivamente (?permanent=true)
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const stepUpErr = await requireStepUp2FA(req, 'COMMERCIAL_WRITE', `Encerramento de cupom ${params.id}`);
+  const permanent = new URL(req.url).searchParams.get('permanent') === 'true';
+  const stepUpErr = await requireStepUp2FA(
+    req,
+    'COMMERCIAL_WRITE',
+    permanent ? `Exclusão definitiva de cupom ${params.id}` : `Encerramento de cupom ${params.id}`
+  );
   if (stepUpErr) return stepUpErr;
 
   try {
@@ -242,6 +248,31 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
       select: { id: true, status: true },
     });
     if (!coupon) return NextResponse.json({ error: 'Cupom não encontrado' }, { status: 404 });
+
+    if (permanent) {
+      await prisma.$transaction(async (tx) => {
+        await tx.couponAuditLog.deleteMany({ where: { couponId: params.id } });
+        await tx.referralEvent.deleteMany({ where: { couponId: params.id } });
+        await tx.commission.deleteMany({ where: { couponId: params.id } });
+        await tx.couponUsage.deleteMany({ where: { couponId: params.id } });
+        await tx.coupon.delete({ where: { id: params.id }, select: { id: true } });
+      });
+
+      try {
+        const overrides = await readCouponDualOverrides();
+        if (overrides[params.id]) {
+          const next = { ...overrides };
+          delete next[params.id];
+          await prisma.contentBlock.upsert({
+            where: { key: COUPON_DUAL_OVERRIDES_KEY },
+            update: { value_ptBR: JSON.stringify(next) },
+            create: { key: COUPON_DUAL_OVERRIDES_KEY, value_ptBR: JSON.stringify(next) },
+          });
+        }
+      } catch { /* non-fatal */ }
+
+      return NextResponse.json({ ok: true, deleted: true });
+    }
 
     await prisma.coupon.update({
       where: { id: params.id },
@@ -261,6 +292,6 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     console.error('[DELETE /api/coupons/[id]] Erro:', err);
-    return NextResponse.json({ error: err?.message || 'Erro ao encerrar cupom.' }, { status: 500 });
+    return NextResponse.json({ error: err?.message || 'Erro ao excluir cupom.' }, { status: 500 });
   }
 }
