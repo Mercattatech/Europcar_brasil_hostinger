@@ -18,21 +18,35 @@ const fmtBRL = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 export default function ListaCupons() {
   const [coupons, setCoupons] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
 
   const fetchCoupons = async () => {
     setLoading(true);
+    setError("");
     const params = new URLSearchParams();
     if (search) params.set("search", search);
     if (statusFilter !== "ALL") params.set("status", statusFilter);
     if (typeFilter !== "ALL") params.set("couponType", typeFilter);
 
-    const res = await fetch(`/api/coupons?${params}`);
-    const data = await res.json();
-    setCoupons(Array.isArray(data) ? data : []);
-    setLoading(false);
+    try {
+      const res = await fetch(`/api/coupons?${params}`, { cache: "no-store" });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData?.error || `Erro ao carregar cupons (HTTP ${res.status}).`);
+        setCoupons([]);
+        return;
+      }
+      const data = await res.json();
+      setCoupons(Array.isArray(data) ? data : []);
+    } catch {
+      setError("Erro de conexão ao carregar cupons.");
+      setCoupons([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { fetchCoupons(); }, [statusFilter, typeFilter]);
@@ -98,6 +112,17 @@ export default function ListaCupons() {
       <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center py-12"><div className="w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin" /></div>
+        ) : error ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-12 px-4 text-center">
+            <p className="text-sm font-semibold text-red-400">{error}</p>
+            <button
+              type="button"
+              onClick={fetchCoupons}
+              className="bg-gray-800 hover:bg-gray-700 text-white text-xs font-bold px-4 py-2 rounded-lg border border-gray-700 transition-colors"
+            >
+              Tentar novamente
+            </button>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

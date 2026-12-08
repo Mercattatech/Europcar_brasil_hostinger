@@ -1390,6 +1390,15 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
 
       const cupons = await prisma.coupon.findMany({
         where,
+        select: {
+          code: true,
+          name: true,
+          discountType: true,
+          discountValue: true,
+          maxDiscount: true,
+          maxUses: true,
+          expiresAt: true,
+        },
         orderBy: { code: 'asc' },
         take: 30
       });
@@ -1412,7 +1421,7 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
       const code = String(args.code || '').trim().toUpperCase();
       if (!code) throw new Error('Código do cupom é obrigatório.');
 
-      const existing = await prisma.coupon.findUnique({ where: { code } });
+      const existing = await prisma.coupon.findUnique({ where: { code }, select: { id: true } });
       if (existing) {
         return { sucesso: false, mensagem: `O cupom com código "${code}" já existe no sistema.` };
       }
@@ -1427,7 +1436,14 @@ export async function executeAITool(toolName: string, args: Record<string, any>)
           maxUses: args.maxUses ? Number(args.maxUses) : null,
           couponType: 'PROMOTIONAL',
           stackable: false
-        }
+        },
+        select: {
+          id: true,
+          code: true,
+          discountType: true,
+          discountValue: true,
+          maxDiscount: true,
+        },
       });
 
       return {

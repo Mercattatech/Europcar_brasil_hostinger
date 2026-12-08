@@ -7,7 +7,7 @@
  */
 
 import prisma from '@/lib/prisma';
-import { ensureCouponColumns } from './ensureCouponColumns';
+import { ensureCouponColumns, COUPON_USAGE_LEGACY_SELECT } from './ensureCouponColumns';
 import { validateCoupon, ValidateCouponResult } from './validateCoupon';
 import type { CouponScope } from './couponPricing';
 
@@ -55,7 +55,7 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
     discountAmountOverride,
   } = input;
 
-  await ensureCouponColumns();
+  const caps = await ensureCouponColumns();
 
   // 1. Validar primeiro
   const validation = await validateCoupon({
@@ -84,7 +84,10 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
   // 2. Aplicar em transação atômica (evita race condition)
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const freshCoupon = await tx.coupon.findUnique({ where: { id: coupon.id } });
+      const freshCoupon = await tx.coupon.findUnique({
+        where: { id: coupon.id },
+        select: { id: true, maxUses: true, currentUses: true },
+      });
       if (!freshCoupon) throw new Error('Cupom não encontrado');
       if (freshCoupon.maxUses !== null && freshCoupon.maxUses !== undefined && freshCoupon.currentUses >= freshCoupon.maxUses) {
         throw new Error('LIMIT_REACHED');
@@ -93,6 +96,7 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
       await tx.coupon.update({
         where: { id: coupon.id },
         data: { currentUses: { increment: 1 } },
+        select: { id: true },
       });
 
       // Calcular comissão
@@ -110,28 +114,33 @@ export async function applyCoupon(input: ApplyCouponInput): Promise<ApplyCouponR
         }
       }
 
+      const usageData: any = {
+        couponId: coupon.id,
+        partnerId: partner?.id || null,
+        reservationId: reservationId || null,
+        resNumber: resNumber || null,
+        couponCodeSnapshot: coupon.code,
+        discountTypeSnapshot: coupon.discountType,
+        discountValueSnapshot: validation.appliedPercent || coupon.discountValue,
+        originalValue: orderValue,
+        discountAmount: effectiveDiscount,
+        finalValue: effectiveFinalValue,
+        customerEmail: customerEmail?.toLowerCase() || null,
+        customerNamePartial: customerName ? maskName(customerName) : null,
+        commissionAmount,
+        status: coupon.discountType === 'FREE' ? 'COURTESY' : 'CONFIRMED',
+      };
+      if (caps.hasUsageDualColumns) {
+        usageData.scopeSnapshot = validation.scope || scope || null;
+        usageData.baseRateValue = baseRateBRL ?? orderValue;
+        usageData.appliedPercent = validation.appliedPercent || null;
+        usageData.premiumTariffApplied = Boolean(isPremiumTariff);
+      }
+
       // Criar CouponUsage com snapshot completo
       const usage = await tx.couponUsage.create({
-        data: {
-          couponId: coupon.id,
-          partnerId: partner?.id || null,
-          reservationId: reservationId || null,
-          resNumber: resNumber || null,
-          couponCodeSnapshot: coupon.code,
-          discountTypeSnapshot: coupon.discountType,
-          discountValueSnapshot: validation.appliedPercent || coupon.discountValue,
-          scopeSnapshot: validation.scope || scope || null,
-          baseRateValue: baseRateBRL ?? orderValue,
-          appliedPercent: validation.appliedPercent || null,
-          premiumTariffApplied: Boolean(isPremiumTariff),
-          originalValue: orderValue,
-          discountAmount: effectiveDiscount,
-          finalValue: effectiveFinalValue,
-          customerEmail: customerEmail?.toLowerCase() || null,
-          customerNamePartial: customerName ? maskName(customerName) : null,
-          commissionAmount,
-          status: coupon.discountType === 'FREE' ? 'COURTESY' : 'CONFIRMED',
-        },
+        data: usageData,
+        select: { id: true },
       });
 
       // Criar comissão se aplicável
@@ -229,7 +238,7 @@ export async function revokeUsage(usageId: string): Promise<{ success: boolean; 
   try {
     const usage = await prisma.couponUsage.findUnique({
       where: { id: usageId },
-      include: { commissions: true },
+      select: { ...COUPON_USAGE_LEGACY_SELECT, commissions: true },
     });
 
     if (!usage) return { success: false, message: 'Utilização não encontrada.' };
@@ -241,11 +250,13 @@ export async function revokeUsage(usageId: string): Promise<{ success: boolean; 
       await tx.couponUsage.update({
         where: { id: usageId },
         data: { status: 'CANCELLED' },
+        select: { id: true },
       });
 
       await tx.coupon.update({
         where: { id: usage.couponId },
         data: { currentUses: { decrement: 1 } },
+        select: { id: true },
       });
 
       for (const comm of usage.commissions) {

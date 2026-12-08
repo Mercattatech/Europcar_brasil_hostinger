@@ -313,9 +313,9 @@ export async function executeAdminTool(name: string, args: Record<string, any>, 
       const code = String(args.codigo || '').trim().toUpperCase();
       const status = String(args.status || '').toUpperCase();
       if (!['ACTIVE', 'PAUSED', 'CLOSED'].includes(status)) throw new Error('status deve ser ACTIVE, PAUSED ou CLOSED.');
-      const coupon = await prisma.coupon.findUnique({ where: { code } });
+      const coupon = await prisma.coupon.findUnique({ where: { code }, select: { id: true, status: true } });
       if (!coupon) return { sucesso: false, mensagem: `Cupom "${code}" não encontrado.` };
-      await prisma.coupon.update({ where: { id: coupon.id }, data: { status } });
+      await prisma.coupon.update({ where: { id: coupon.id }, data: { status }, select: { id: true } });
       await prisma.couponAuditLog.create({
         data: {
           couponId: coupon.id,

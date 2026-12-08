@@ -26,8 +26,8 @@ export default function CuponsDashboard() {
 
   useEffect(() => {
     Promise.all([
-      fetch("/api/coupons").then(r => r.json()),
-      fetch("/api/partners").then(r => r.json()),
+      fetch("/api/coupons", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch("/api/partners", { cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
     ]).then(([c, p]) => {
       setCoupons(Array.isArray(c) ? c : []);
       setPartners(Array.isArray(p) ? p : []);

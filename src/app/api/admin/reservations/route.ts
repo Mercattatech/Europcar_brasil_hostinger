@@ -19,6 +19,15 @@ export async function GET(req: Request) {
       const search = searchParams.get('search');
       const startDate = searchParams.get('startDate');
       const endDate = searchParams.get('endDate');
+      const pageParam = searchParams.get('page');
+      const limitParam = searchParams.get('limit');
+      const isPaginated = pageParam !== null && pageParam !== '';
+      const page = Math.max(1, parseInt(pageParam || '1', 10) || 1);
+      const parsedLimit = limitParam ? parseInt(limitParam, 10) : NaN;
+      const pageSize = isPaginated
+         ? Math.min(100, Math.max(1, Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 15))
+         : (Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(500, parsedLimit) : null);
+      const offset = (page - 1) * (pageSize || 15);
 
       // Se tem busca de texto, usar raw query para ILIKE no JSON (case-insensitive)
       if (search) {
@@ -41,18 +50,18 @@ export async function GET(req: Request) {
          params.push(`%${search}%`);
          paramIndex++;
 
-         let sql = `SELECT * FROM "LocalReservation" WHERE (${conditions.join(' OR ')})`;
+         let whereSql = `WHERE (${conditions.join(' OR ')})`;
 
          // Filtro por status
          if (statusFilter && statusFilter !== 'ALL') {
             if (statusFilter === 'CANCELLED') {
-               sql += ` AND ("status" = 'CANCELLED' OR "status" = 'CANCELLED_GREENWAY')`;
+               whereSql += ` AND ("status" = 'CANCELLED' OR "status" = 'CANCELLED_GREENWAY')`;
             } else if (statusFilter === 'PIX_PAID') {
-               sql += ` AND ("status" IN ('CONFIRMED_PREPAID', 'CONFIRMED', 'ON_REQUEST')) AND (CAST("customerData" AS TEXT) LIKE '%"paymentMethod":"PIX"%')`;
+               whereSql += ` AND ("status" IN ('CONFIRMED_PREPAID', 'CONFIRMED', 'ON_REQUEST')) AND (CAST("customerData" AS TEXT) LIKE '%"paymentMethod":"PIX"%')`;
             } else if (statusFilter === 'CREDIT_CARD') {
-               sql += ` AND ("status" = 'CONFIRMED_PREPAID') AND (CAST("customerData" AS TEXT) NOT LIKE '%"paymentMethod":"PIX"%')`;
+               whereSql += ` AND ("status" = 'CONFIRMED_PREPAID') AND (CAST("customerData" AS TEXT) NOT LIKE '%"paymentMethod":"PIX"%')`;
             } else {
-               sql += ` AND "status" = $${paramIndex}`;
+               whereSql += ` AND "status" = $${paramIndex}`;
                params.push(statusFilter);
                paramIndex++;
             }
@@ -61,13 +70,13 @@ export async function GET(req: Request) {
          // Filtro por status operacional
          if (opStatusFilter && opStatusFilter !== 'ALL') {
             if (opStatusFilter === 'R') {
-               sql += ` AND ("operationalStatus" = 'R' OR "operationalStatus" IS NULL)`;
+               whereSql += ` AND ("operationalStatus" = 'R' OR "operationalStatus" IS NULL)`;
             } else if (opStatusFilter === 'ACTIVE') {
-               sql += ` AND ("operationalStatus" IN ('R', 'S', 'CF') OR "operationalStatus" IS NULL)`;
+               whereSql += ` AND ("operationalStatus" IN ('R', 'S', 'CF') OR "operationalStatus" IS NULL)`;
             } else if (opStatusFilter === 'DONE') {
-               sql += ` AND "operationalStatus" IN ('CC', 'CP', 'CO', 'TD', 'NS')`;
+               whereSql += ` AND "operationalStatus" IN ('CC', 'CP', 'CO', 'TD', 'NS')`;
             } else {
-               sql += ` AND "operationalStatus" = $${paramIndex}`;
+               whereSql += ` AND "operationalStatus" = $${paramIndex}`;
                params.push(opStatusFilter);
                paramIndex++;
             }
@@ -78,7 +87,7 @@ export async function GET(req: Request) {
             const start = /^\d{4}-\d{2}-\d{2}$/.test(startDate)
                ? new Date(`${startDate}T00:00:00-03:00`)
                : new Date(startDate);
-            sql += ` AND "createdAt" >= $${paramIndex}`;
+            whereSql += ` AND "createdAt" >= $${paramIndex}`;
             params.push(start);
             paramIndex++;
          }
@@ -86,20 +95,43 @@ export async function GET(req: Request) {
             const end = /^\d{4}-\d{2}-\d{2}$/.test(endDate)
                ? new Date(`${endDate}T23:59:59.999-03:00`)
                : new Date(endDate);
-            sql += ` AND "createdAt" <= $${paramIndex}`;
+            whereSql += ` AND "createdAt" <= $${paramIndex}`;
             params.push(end);
             paramIndex++;
          }
 
-         sql += ` ORDER BY "createdAt" DESC`;
+         const serializeRows = (rows: any[]) =>
+            rows.map((r: any) => ({
+               ...r,
+               amountInCents: r.amountInCents ? Number(r.amountInCents) : null,
+            }));
 
-         const rawReservations: any[] = await prisma.$queryRawUnsafe(sql, ...params);
-         // Raw queries retornam BigInt para Int — converter para Number para serialização JSON
-         const reservations = rawReservations.map((r: any) => ({
-            ...r,
-            amountInCents: r.amountInCents ? Number(r.amountInCents) : null,
-         }));
-         return NextResponse.json(reservations);
+         if (isPaginated) {
+            const limitVal = pageSize || 15;
+            const countSql = `SELECT COUNT(*)::int AS total FROM "LocalReservation" ${whereSql}`;
+            const dataSql = `SELECT * FROM "LocalReservation" ${whereSql} ORDER BY "createdAt" DESC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
+            const [countRows, rawReservations] = await Promise.all([
+               prisma.$queryRawUnsafe<any[]>(countSql, ...params),
+               prisma.$queryRawUnsafe<any[]>(dataSql, ...params, limitVal, offset),
+            ]);
+            const total = Number(countRows?.[0]?.total || 0);
+            return NextResponse.json({
+               items: serializeRows(rawReservations),
+               total,
+               page,
+               pageSize: limitVal,
+               totalPages: Math.max(1, Math.ceil(total / limitVal)),
+            });
+         }
+
+         let sql = `SELECT * FROM "LocalReservation" ${whereSql} ORDER BY "createdAt" DESC`;
+         const listParams = [...params];
+         if (pageSize) {
+            sql += ` LIMIT $${paramIndex}`;
+            listParams.push(pageSize);
+         }
+         const rawReservations: any[] = await prisma.$queryRawUnsafe(sql, ...listParams);
+         return NextResponse.json(serializeRows(rawReservations));
       }
 
       // Sem busca de texto — usar Prisma com array de condições AND para evitar conflitos de OR
@@ -164,9 +196,30 @@ export async function GET(req: Request) {
 
       const where = andConditions.length > 0 ? { AND: andConditions } : {};
 
+      if (isPaginated) {
+         const limitVal = pageSize || 15;
+         const [total, reservations] = await Promise.all([
+            prisma.localReservation.count({ where }),
+            prisma.localReservation.findMany({
+               where,
+               orderBy: { createdAt: 'desc' },
+               take: limitVal,
+               skip: offset,
+            }),
+         ]);
+         return NextResponse.json({
+            items: reservations,
+            total,
+            page,
+            pageSize: limitVal,
+            totalPages: Math.max(1, Math.ceil(total / limitVal)),
+         });
+      }
+
       const reservations = await prisma.localReservation.findMany({
          where,
-         orderBy: { createdAt: 'desc' }
+         orderBy: { createdAt: 'desc' },
+         ...(pageSize ? { take: pageSize } : {}),
       });
 
       return NextResponse.json(reservations);

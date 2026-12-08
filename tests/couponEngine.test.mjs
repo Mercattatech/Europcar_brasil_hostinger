@@ -5,6 +5,7 @@ import {
   resolveStationScope,
   formatCouponSummaryLabel,
 } from '../src/lib/coupon/couponPricing.ts';
+import { mergeCouponDualFields } from '../src/lib/coupon/ensureCouponColumns.ts';
 import { computePaymentSplit } from '../src/lib/europcar/paymentSplit.ts';
 
 function buildMxpt01Reservation({ isZeroExcess = true } = {}) {
@@ -293,4 +294,45 @@ test('6. Golden Rule e retrocompatibilidade: sem cupom computePaymentSplit não 
   assert.equal(legacyRes.eligible, true);
   assert.equal(legacyRes.appliedPercent, 10);
   assert.equal(legacyRes.discountBRL, 50);
+});
+
+test('7. Fallback de schema legado: mergeCouponDualFields aplica overrides por id ou código sem perder campos originais', () => {
+  const legacyDbRow = {
+    id: 'cpn_123',
+    code: 'VERAO2026',
+    name: 'Verão',
+    discountType: 'PERCENTAGE',
+    discountValue: 10,
+  };
+
+  const mergedById = mergeCouponDualFields(legacyDbRow, {
+    cpn_123: {
+      code: 'VERAO2026',
+      nationalDiscountPercent: 7,
+      internationalDiscountPercent: 12,
+      requirePremiumForInternational: true,
+      applyOnlyToBaseRate: true,
+    },
+  });
+
+  assert.equal(mergedById.id, 'cpn_123');
+  assert.equal(mergedById.nationalDiscountPercent, 7);
+  assert.equal(mergedById.internationalDiscountPercent, 12);
+  assert.equal(mergedById.requirePremiumForInternational, true);
+  assert.equal(mergedById.applyOnlyToBaseRate, true);
+
+  const mergedByCode = mergeCouponDualFields(
+    { id: 'cpn_other', code: 'VERAO2026', discountType: 'PERCENTAGE', discountValue: 5 },
+    {
+      cpn_old: {
+        code: 'VERAO2026',
+        nationalDiscountPercent: 4,
+        internationalDiscountPercent: 9,
+        requirePremiumForInternational: false,
+      },
+    }
+  );
+  assert.equal(mergedByCode.nationalDiscountPercent, 4);
+  assert.equal(mergedByCode.internationalDiscountPercent, 9);
+  assert.equal(mergedByCode.requirePremiumForInternational, false);
 });

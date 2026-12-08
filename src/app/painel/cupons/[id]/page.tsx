@@ -38,16 +38,21 @@ export default function DetalheCupom() {
 
   const fetchCoupon = async () => {
     setLoading(true);
-    const res = await fetch(`/api/coupons/${id}`);
-    if (res.ok) {
-      const d = await res.json();
-      setCoupon(d);
-      setEditNat(d.nationalDiscountPercent != null ? String(d.nationalDiscountPercent) : "");
-      setEditIntl(d.internationalDiscountPercent != null ? String(d.internationalDiscountPercent) : "");
-      setEditMax(d.maxDiscount != null ? String(d.maxDiscount) : "");
-      setEditReqPremium(d.requirePremiumForInternational !== false);
+    try {
+      const res = await fetch(`/api/coupons/${id}`, { cache: "no-store" });
+      if (res.ok) {
+        const d = await res.json();
+        setCoupon(d);
+        setEditNat(d.nationalDiscountPercent != null ? String(d.nationalDiscountPercent) : "");
+        setEditIntl(d.internationalDiscountPercent != null ? String(d.internationalDiscountPercent) : "");
+        setEditMax(d.maxDiscount != null ? String(d.maxDiscount) : "");
+        setEditReqPremium(d.requirePremiumForInternational !== false);
+      }
+    } catch {
+      setCoupon(null);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleSaveRules = async (e: React.FormEvent) => {

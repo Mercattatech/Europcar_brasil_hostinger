@@ -3,7 +3,12 @@
  */
 
 import prisma from '@/lib/prisma';
-import { ensureCouponColumns } from './ensureCouponColumns';
+import {
+  ensureCouponColumns,
+  COUPON_LEGACY_SELECT,
+  readCouponDualOverrides,
+  mergeCouponDualFields,
+} from './ensureCouponColumns';
 import {
   calculateCouponDiscount,
   formatCouponSummaryLabel,
@@ -86,17 +91,27 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
     return fail('Código do cupom é obrigatório.', 'EMPTY_CODE');
   }
 
-  await ensureCouponColumns();
+  const caps = await ensureCouponColumns();
 
   // 1. Cupom existe?
-  const coupon = await prisma.coupon.findUnique({
-    where: { code: code.toUpperCase().trim() },
-    include: { partner: true },
-  });
+  const upperCode = code.toUpperCase().trim();
+  const rawCoupon: any = caps.hasCouponDualColumns
+    ? await prisma.coupon.findUnique({
+        where: { code: upperCode },
+        include: { partner: true },
+      })
+    : await prisma.coupon.findUnique({
+        where: { code: upperCode },
+        select: { ...COUPON_LEGACY_SELECT, partner: true },
+      });
 
-  if (!coupon) {
+  if (!rawCoupon) {
     return fail('Cupom não encontrado.', 'NOT_FOUND');
   }
+
+  const coupon: any = caps.hasCouponDualColumns
+    ? rawCoupon
+    : mergeCouponDualFields(rawCoupon, await readCouponDualOverrides());
 
   // 2. Está ativo?
   if (coupon.status !== 'ACTIVE') {
@@ -120,7 +135,11 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
 
   // 4. Expirou?
   if (coupon.hasExpiration && coupon.expiresAt && now > coupon.expiresAt) {
-    await prisma.coupon.update({ where: { id: coupon.id }, data: { status: 'EXPIRED' } });
+    await prisma.coupon.update({
+      where: { id: coupon.id },
+      data: { status: 'EXPIRED' },
+      select: { id: true },
+    });
     return fail('Este cupom expirou.', 'EXPIRED');
   }
 

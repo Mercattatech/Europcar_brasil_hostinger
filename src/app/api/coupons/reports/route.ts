@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
+import {
+  ensureCouponColumns,
+  COUPON_LEGACY_SELECT,
+  COUPON_USAGE_LEGACY_SELECT,
+} from '@/lib/coupon/ensureCouponColumns';
 export const dynamic = 'force-dynamic';
 
 // GET /api/coupons/reports?type=coupons|partners|sales|commissions&format=json|csv&from=&to=
@@ -32,11 +37,14 @@ export async function GET(req: Request) {
   let summary: any = {};
   let csvSummaryRows: string[] = [];
 
+  await ensureCouponColumns();
+
   switch (type) {
     case 'coupons': {
       const coupons = await prisma.coupon.findMany({
         where: from || to ? { createdAt: dateFilter } : {},
-        include: {
+        select: {
+          ...COUPON_LEGACY_SELECT,
           partner: { select: { name: true } },
           _count: { select: { usages: true } },
         },
@@ -115,7 +123,8 @@ export async function GET(req: Request) {
     case 'sales': {
       const usages = await prisma.couponUsage.findMany({
         where: from || to ? { usedAt: dateFilter } : {},
-        include: {
+        select: {
+          ...COUPON_USAGE_LEGACY_SELECT,
           coupon: { select: { code: true, name: true } },
           partner: { select: { name: true } },
         },

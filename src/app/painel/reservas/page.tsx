@@ -90,9 +90,14 @@ function getTimeOptions(current?: string) {
    return TIME_OPTIONS_24H;
 }
 
+const PAGE_SIZE = 15;
+
 export default function PainelReservas() {
    const [reservations, setReservations] = useState<any[]>([]);
    const [loading, setLoading] = useState(true);
+   const [page, setPage] = useState(1);
+   const [totalCount, setTotalCount] = useState(0);
+   const [totalPages, setTotalPages] = useState(1);
    const [statusFilter, setStatusFilter] = useState("ALL");
    const [opStatusFilter, setOpStatusFilter] = useState("ALL");
    const [search, setSearch] = useState("");
@@ -594,28 +599,36 @@ export default function PainelReservas() {
       }
    };
 
-   const fetchReservations = async () => {
+   const fetchReservations = async (targetPage?: number) => {
+      const currentPage = targetPage ?? page;
       setLoading(true);
       try {
          const params = new URLSearchParams();
+         params.set("page", String(currentPage));
+         params.set("limit", String(PAGE_SIZE));
          if (statusFilter !== "ALL") params.set("status", statusFilter);
          if (search) params.set("search", search);
          if (startDate) params.set("startDate", startDate);
          if (endDate) params.set("endDate", endDate);
-         if (opStatusFilter !== "ALL" && opStatusFilter !== "ACTIVE" && opStatusFilter !== "DONE") {
+         if (opStatusFilter !== "ALL") {
             params.set("operationalStatus", opStatusFilter);
          }
-         const res = await fetch(`/api/admin/reservations?${params}`);
+         const res = await fetch(`/api/admin/reservations?${params}`, { cache: "no-store" });
          const data = await res.json();
-         let items = Array.isArray(data) ? data : [];
-
-         if (opStatusFilter === "ACTIVE") {
-            items = items.filter((r: any) => ["R", "S", "CF"].includes(r.operationalStatus || "R"));
-         } else if (opStatusFilter === "DONE") {
-            items = items.filter((r: any) => ["CC", "CP", "CO", "TD", "NS"].includes(r.operationalStatus || ""));
+         if (data && Array.isArray(data.items)) {
+            const respTotal = Number(data.total) || 0;
+            const respPages = Math.max(1, Number(data.totalPages) || 1);
+            setReservations(data.items);
+            setTotalCount(respTotal);
+            setTotalPages(respPages);
+            setPage(Math.min(Number(data.page) || currentPage, respPages));
+         } else {
+            const items = Array.isArray(data) ? data : [];
+            setReservations(items);
+            setTotalCount(items.length);
+            setTotalPages(1);
+            setPage(1);
          }
-
-         setReservations(items);
       } catch (e) {
          console.error(e);
       } finally {
@@ -623,11 +636,24 @@ export default function PainelReservas() {
       }
    };
 
-   useEffect(() => { fetchReservations(); }, [statusFilter, opStatusFilter, startDate, endDate]);
+   useEffect(() => {
+      setPage(1);
+      setExpandedRow(null);
+      fetchReservations(1);
+   }, [statusFilter, opStatusFilter, startDate, endDate]);
 
    const handleSearch = (e: React.FormEvent) => {
       e.preventDefault();
-      fetchReservations();
+      setPage(1);
+      setExpandedRow(null);
+      fetchReservations(1);
+   };
+
+   const handlePageChange = (nextPage: number) => {
+      if (loading || nextPage < 1 || nextPage > totalPages || nextPage === page) return;
+      setPage(nextPage);
+      setExpandedRow(null);
+      fetchReservations(nextPage);
    };
 
    const handleChangeStatus = async (id: string, newStatus: string) => {
@@ -2000,11 +2026,12 @@ export default function PainelReservas() {
          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="bg-gray-900 border border-gray-800 rounded-xl p-3.5">
                <p className="text-[10px] font-bold text-gray-400 uppercase">Reservas Filtradas</p>
-               <p className="text-xl font-black text-white mt-0.5">{reservations.length}</p>
+               <p className="text-xl font-black text-white mt-0.5">{totalCount}</p>
                <p className="text-[10px] text-gray-500 mt-0.5">
-                  <span className="text-emerald-400 font-bold">{activeList.length}</span> ativas
+                  <span className="text-emerald-400 font-bold">{activeList.length}</span> ativas nesta pág.
                   {pendingPixList.length > 0 && <> · <span className="text-amber-400 font-bold">{pendingPixList.length}</span> pend.</>}
                   {cancelledList.length > 0 && <> · <span className="text-red-400 font-bold">{cancelledList.length}</span> canc.</>}
+                  {totalPages > 1 && <> · Pág. {page}/{totalPages}</>}
                </p>
             </div>
             <div className="bg-gray-900 border border-emerald-900/30 rounded-xl p-3.5">
@@ -2581,6 +2608,69 @@ export default function PainelReservas() {
                   )}
                </table>
             </div>
+            {!loading && totalCount > 0 && (() => {
+               const startItem = (page - 1) * PAGE_SIZE + 1;
+               const endItem = Math.min(totalCount, (page - 1) * PAGE_SIZE + reservations.length);
+               const pageNumbers: Array<number | "..."> = [];
+               const winStart = Math.max(1, page - 2);
+               const winEnd = Math.min(totalPages, page + 2);
+               if (winStart > 1) {
+                  pageNumbers.push(1);
+                  if (winStart > 2) pageNumbers.push("...");
+               }
+               for (let p = winStart; p <= winEnd; p++) pageNumbers.push(p);
+               if (winEnd < totalPages) {
+                  if (winEnd < totalPages - 1) pageNumbers.push("...");
+                  pageNumbers.push(totalPages);
+               }
+               return (
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3.5 border-t border-gray-800 bg-gray-900/80 text-xs text-gray-400">
+                     <span>
+                        Mostrando <strong className="text-white">{startItem}–{endItem}</strong> de{" "}
+                        <strong className="text-white">{totalCount}</strong> reservas (últimas {PAGE_SIZE} por página)
+                     </span>
+                     {totalPages > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                           <button
+                              type="button"
+                              onClick={() => handlePageChange(page - 1)}
+                              disabled={page <= 1 || loading}
+                              className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 font-bold border border-gray-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                           >
+                              Anterior
+                           </button>
+                           {pageNumbers.map((item, idx) =>
+                              item === "..." ? (
+                                 <span key={`ellipsis-${idx}`} className="px-1.5 text-gray-500">…</span>
+                              ) : (
+                                 <button
+                                    key={`page-${item}`}
+                                    type="button"
+                                    onClick={() => handlePageChange(item)}
+                                    disabled={loading}
+                                    className={`min-w-[32px] px-2.5 py-1.5 rounded-lg font-bold border transition-colors ${
+                                       item === page
+                                          ? "bg-green-600 border-green-500 text-white"
+                                          : "bg-gray-800 hover:bg-gray-700 border-gray-700 text-gray-300"
+                                    }`}
+                                 >
+                                    {item}
+                                 </button>
+                              )
+                           )}
+                           <button
+                              type="button"
+                              onClick={() => handlePageChange(page + 1)}
+                              disabled={page >= totalPages || loading}
+                              className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 font-bold border border-gray-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                           >
+                              Próxima
+                           </button>
+                        </div>
+                     )}
+                  </div>
+               );
+            })()}
          </div>
       </div>
    );
