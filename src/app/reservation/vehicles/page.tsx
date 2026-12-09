@@ -2098,7 +2098,7 @@ function VehiclesContent() {
       baseRateLocal: poaBaseLocal,
       isPremiumTariff: false,
     });
-  }, [activeCoupon, activeCouponScope, selectedCar, etoCars, zeroExcessUpgrade, zeroExcessMargin, etoMargin]);
+  }, [activeCoupon, activeCouponScope, selectedCar, etoCars, etoZeroCars, zeroExcessUpgrade, zeroExcessMargin, etoMargin]);
 
   const absolutePriceRange = useMemo(() => {
     if (!cars.length) return { min: 0, max: 0 };
@@ -2681,13 +2681,17 @@ function VehiclesContent() {
                           const zeroMarkupPct = zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin;
                           const zeroRawLocal = parseFloat(etoZeroCar.totalRateEstimate || '0');
                           const zeroRawBRL = parseFloat(etoZeroCar.totalRateEstimateInBookingCurrency || '0');
+                          const zeroSnowLocal = etoZeroCar.mandatorySnowLocal || 0;
+                          const zeroSnowBRL = etoZeroCar.mandatorySnowBRL || 0;
                           const origZero = computeEtoTotalWithMargin(
                             zeroRawLocal,
                             zeroRawBRL,
                             zeroMarkupPct,
-                            etoZeroCar.mandatorySnowLocal || 0,
-                            etoZeroCar.mandatorySnowBRL || 0
+                            zeroSnowLocal,
+                            zeroSnowBRL
                           );
+                          cardIntlBaseNetBRL = Math.max(0, round2(zeroRawBRL - zeroSnowBRL));
+                          cardIntlBaseNetLocal = Math.max(0, round2(zeroRawLocal - zeroSnowLocal));
                           cardEtoOrigBRL = origZero.totalBRL;
                           cardEtoOrigLocal = origZero.totalLocal;
                           cardCouponCalc = calculateCouponDiscount({
@@ -3197,7 +3201,7 @@ function VehiclesContent() {
                           </div>
                           {activeStep3Disc > 0 && activeCoupon && (
                             <span className="text-[11px] bg-green-100 border border-green-300 text-green-800 font-black px-2.5 py-0.5 rounded-full">
-                              🎟️ Cupom {activeCoupon.code}: -R$ {fmtPrice(activeStep3Disc)} ({step3CouponEval?.appliedPercent}% OFF Base Rate)
+                              🎟️ Cupom {activeCoupon.code}: -R$ {fmtPrice(activeStep3Disc)} ({step3CouponEval?.appliedPercent}% OFF {step3CouponEval?.scope === 'INTERNATIONAL' ? (zeroExcessUpgrade ? 'no pacote Premium' : 'no pacote Básico') : 'nas diárias'})
                             </span>
                           )}
                         </div>
@@ -3247,7 +3251,23 @@ function VehiclesContent() {
                             : `${step3CouponEval.appliedPercent}% OFF nas diárias (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
                         benefitHeadline: step3CouponEval.benefitHeadline,
                       } : null;
-                      const payload = { car: enrichedCar, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload, xrsInsurances: xrsInsurancesPayload, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, payerSplit, etoMarginPercent: zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin, driverAge, xrsLanguage, coupon: couponPayload, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
+                      const pkgMarginPct = zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin;
+                      const pkgRawCar = selectedTariffType === 'ETO'
+                        ? ((zeroExcessUpgrade
+                            ? etoZeroCars.find((e: any) => e.carCategoryCode === selectedCar?.carCategoryCode)
+                            : etoCars.find((e: any) => e.carCategoryCode === selectedCar?.carCategoryCode)) || null)
+                        : null;
+                      const packageNetBRL = selectedTariffType === 'ETO'
+                        ? (pkgRawCar
+                            ? Math.max(0, round2(parseFloat(pkgRawCar.totalRateEstimateInBookingCurrency || '0') - (pkgRawCar.mandatorySnowBRL || 0)))
+                            : Math.max(0, round2((parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || '0') - (selectedCar?.mandatorySnowBRL || 0)) / (1 + (pkgMarginPct > 0 ? pkgMarginPct / 100 : 0)))))
+                        : undefined;
+                      const packageNetLocal = selectedTariffType === 'ETO'
+                        ? (pkgRawCar
+                            ? Math.max(0, round2(parseFloat(pkgRawCar.totalRateEstimate || '0') - (pkgRawCar.mandatorySnowLocal || 0)))
+                            : Math.max(0, round2((parseFloat(selectedCar?.totalRateEstimate || '0') - (selectedCar?.mandatorySnowLocal || 0)) / (1 + (pkgMarginPct > 0 ? pkgMarginPct / 100 : 0)))))
+                        : undefined;
+                      const payload = { car: enrichedCar, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload, xrsInsurances: xrsInsurancesPayload, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, payerSplit, etoMarginPercent: pkgMarginPct, packageNetBRL, packageNetLocal, driverAge, xrsLanguage, coupon: couponPayload, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
                       sessionStorage.setItem("europcar_booking", JSON.stringify(payload)); sessionStorage.removeItem("europcar_payment_link_token"); sessionStorage.removeItem("europcar_payment_link_customer");
                       try {
                         const sessionId = sessionStorage.getItem("europcar_journey_session");
@@ -3417,7 +3437,23 @@ function VehiclesContent() {
                             : `${step3CouponEval.appliedPercent}% OFF nas diárias (-R$ ${step3CouponEval.discountBRL.toFixed(2).replace('.', ',')})`,
                         benefitHeadline: step3CouponEval.benefitHeadline,
                       } : null;
-                      const payload = { car: { ...selectedCar, duration: bookingDurationDays }, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload2, xrsInsurances: xrsInsurancesPayload2, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, etoMarginPercent: zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin, driverAge, xrsLanguage, coupon: couponPayload2, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
+                      const pkgMarginPct2 = zeroExcessUpgrade ? (zeroExcessMargin > 0 ? zeroExcessMargin : etoMargin) : etoMargin;
+                      const pkgRawCar2 = selectedTariffType === 'ETO'
+                        ? ((zeroExcessUpgrade
+                            ? etoZeroCars.find((e: any) => e.carCategoryCode === selectedCar?.carCategoryCode)
+                            : etoCars.find((e: any) => e.carCategoryCode === selectedCar?.carCategoryCode)) || null)
+                        : null;
+                      const packageNetBRL2 = selectedTariffType === 'ETO'
+                        ? (pkgRawCar2
+                            ? Math.max(0, round2(parseFloat(pkgRawCar2.totalRateEstimateInBookingCurrency || '0') - (pkgRawCar2.mandatorySnowBRL || 0)))
+                            : Math.max(0, round2((parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || '0') - (selectedCar?.mandatorySnowBRL || 0)) / (1 + (pkgMarginPct2 > 0 ? pkgMarginPct2 / 100 : 0)))))
+                        : undefined;
+                      const packageNetLocal2 = selectedTariffType === 'ETO'
+                        ? (pkgRawCar2
+                            ? Math.max(0, round2(parseFloat(pkgRawCar2.totalRateEstimate || '0') - (pkgRawCar2.mandatorySnowLocal || 0)))
+                            : Math.max(0, round2((parseFloat(selectedCar?.totalRateEstimate || '0') - (selectedCar?.mandatorySnowLocal || 0)) / (1 + (pkgMarginPct2 > 0 ? pkgMarginPct2 / 100 : 0)))))
+                        : undefined;
+                      const payload = { car: { ...selectedCar, duration: bookingDurationDays }, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload2, xrsInsurances: xrsInsurancesPayload2, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, etoMarginPercent: pkgMarginPct2, packageNetBRL: packageNetBRL2, packageNetLocal: packageNetLocal2, driverAge, xrsLanguage, coupon: couponPayload2, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
                       sessionStorage.setItem("europcar_booking", JSON.stringify(payload)); sessionStorage.removeItem("europcar_payment_link_token"); sessionStorage.removeItem("europcar_payment_link_customer");
                       // Journey tracking — Step 3: Extras selected (ETO path)
                       try {
@@ -3653,13 +3689,24 @@ function VehiclesContent() {
                                 {zeroExcessUpgrade ? '✓ Adicionado' : 'Adicionar Proteção'}
                               </button>
                             </div>
-                            {zeroExcessUpgrade && (
-                              <div className="mt-3 text-xs md:text-sm text-[#008d36] font-bold flex flex-wrap items-center gap-2">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>
-                                Franquia zero ativada! Novo total: {currency} {fmtPrice(zeroTotal)}
-                                {zeroBRL > 0 && <span className="text-gray-500 font-normal">(R$ {fmtPrice(zeroBRL)})</span>}
-                              </div>
-                            )}
+                            {zeroExcessUpgrade && (() => {
+                              const premiumDiscBRL = activeCouponScope === 'INTERNATIONAL' && step3CouponEval?.eligible ? step3CouponEval.discountBRL : 0;
+                              const premiumDiscLocal = activeCouponScope === 'INTERNATIONAL' && step3CouponEval?.eligible ? step3CouponEval.discountLocal : 0;
+                              const netZeroLocal = Math.max(0, round2(zeroTotal - premiumDiscLocal));
+                              const netZeroBRL = Math.max(0, round2(zeroBRL - premiumDiscBRL));
+                              return (
+                                <div className="mt-3 text-xs md:text-sm text-[#008d36] font-bold flex flex-wrap items-center gap-2">
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>
+                                  Franquia zero ativada! Novo total: {currency} {fmtPrice(netZeroLocal)}
+                                  {netZeroBRL > 0 && <span className="text-gray-500 font-normal">(R$ {fmtPrice(netZeroBRL)})</span>}
+                                  {premiumDiscBRL > 0 && activeCoupon && (
+                                    <span className="text-[11px] bg-green-100 border border-green-300 text-green-800 font-black px-2 py-0.5 rounded-full">
+                                      🎟️ Cupom {activeCoupon.code}: -R$ {fmtPrice(premiumDiscBRL)}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

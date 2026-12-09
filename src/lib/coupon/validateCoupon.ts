@@ -385,7 +385,7 @@ export async function validateCoupon(input: ValidateCouponInput): Promise<Valida
     benefitHeadline: calc.benefitHeadline,
     nationalDiscountPercent: coupon.nationalDiscountPercent ?? null,
     internationalDiscountPercent: coupon.internationalDiscountPercent ?? null,
-    requirePremiumForInternational: rule.requirePremiumForInternational !== false,
+    requirePremiumForInternational: rule.requirePremiumForInternational === true,
     applyOnlyToBaseRate: rule.applyOnlyToBaseRate !== false,
     appliedPercent: calc.appliedPercent,
     effectiveMarkupAfter: calc.effectiveMarkupAfter,

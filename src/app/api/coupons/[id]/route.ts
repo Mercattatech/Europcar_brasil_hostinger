@@ -144,7 +144,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     const nextReqPremium =
       body.requirePremiumForInternational !== undefined
         ? Boolean(body.requirePremiumForInternational)
-        : old.requirePremiumForInternational !== false;
+        : old.requirePremiumForInternational === true;
     const nextBaseOnly =
       body.applyOnlyToBaseRate !== undefined
         ? Boolean(body.applyOnlyToBaseRate)

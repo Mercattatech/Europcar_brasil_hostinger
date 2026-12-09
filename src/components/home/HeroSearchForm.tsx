@@ -170,7 +170,7 @@ export default function HeroSearchForm() {
         setCouponDetails({
           nationalDiscountPercent: data.nationalDiscountPercent ?? null,
           internationalDiscountPercent: data.internationalDiscountPercent ?? null,
-          requirePremiumForInternational: data.requirePremiumForInternational !== false,
+          requirePremiumForInternational: data.requirePremiumForInternational === true,
         });
         document.cookie = `ref_code=${data.code || normalized};path=/;max-age=${60*60*24*30};samesite=lax`;
       } else {

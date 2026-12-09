@@ -295,7 +295,7 @@ export async function POST(request: Request) {
         }
         if (verifiedCoupon.scope === 'INTERNATIONAL' && paymentData.method === 'BALCAO') {
           return NextResponse.json(
-            { error: 'Cupons internacionais são válidos apenas para pagamento pré-pago online com Tarifa Premium.' },
+            { error: 'Cupons internacionais são válidos apenas para pagamento pré-pago online.' },
             { status: 400 }
           );
         }

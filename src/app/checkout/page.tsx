@@ -82,15 +82,21 @@ export default function CheckoutPage() {
       const scope = resolveStationScope(sc, ps);
       const isZeroExcess = isZeroExcessBooking(booking);
       const isEto = booking?.tariffType === "ETO";
+      const markupPct = isEto ? (Number(booking?.etoMarginPercent ?? paymentSplit?.onlineMarkupPercent ?? 0)) : 0;
+      const markupFactor = isEto && markupPct > 0 ? 1 + markupPct / 100 : 1;
+      const hasOptionalExtras = Boolean((booking?.xrsEquipment?.length || 0) > 0 || (booking?.xrsInsurances?.length || 0) > 0);
       const rawBaseBRL = isEto
         ? (Number(booking?.coupon?.baseRateNetBRL) ||
-           Math.max(0, (Number(booking?.car?.totalRateEstimateInBookingCurrency) || 0) - (Number(booking?.car?.mandatorySnowBRL) || 0)))
+           Number(booking?.packageNetBRL) ||
+           (!hasOptionalExtras && Number(paymentSplit?.online?.netSubtotalBRL) > 0 ? Number(paymentSplit?.online?.netSubtotalBRL) : 0) ||
+           Math.round((Math.max(0, (Number(booking?.car?.totalRateEstimateInBookingCurrency) || 0) - (Number(booking?.car?.mandatorySnowBRL) || 0)) / markupFactor) * 100) / 100)
         : (Number(booking?.car?.baseRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimateInBookingCurrency) || Number(booking?.car?.totalRateEstimate) || 0);
       const rawBaseLocal = isEto
         ? (Number(booking?.coupon?.baseRateNetLocal ?? booking?.coupon?.baseRateLocal) ||
-           Math.max(0, (Number(booking?.car?.totalRateEstimate) || 0) - (Number(booking?.car?.mandatorySnowLocal) || 0)))
+           Number(booking?.packageNetLocal) ||
+           (!hasOptionalExtras && Number(paymentSplit?.online?.netSubtotalLocal) > 0 ? Number(paymentSplit?.online?.netSubtotalLocal) : 0) ||
+           Math.round((Math.max(0, (Number(booking?.car?.totalRateEstimate) || 0) - (Number(booking?.car?.mandatorySnowLocal) || 0)) / markupFactor) * 100) / 100)
         : (Number(booking?.car?.baseRateEstimate) || Number(booking?.car?.totalRateEstimate) || 0);
-      const markupPct = isEto ? (Number(booking?.etoMarginPercent ?? paymentSplit?.onlineMarkupPercent ?? 0)) : 0;
 
       const res = await fetch("/api/coupons/validate", {
         method: "POST",
@@ -338,7 +344,9 @@ export default function CheckoutPage() {
             discountLocal: parsed.coupon.discountLocal,
             requirePremiumForInternational: parsed.coupon.requirePremiumForInternational,
             isPremiumTariff: parsed.coupon.isPremiumTariff,
-            discountLabel: parsed.coupon.discountLabel || `${parsed.coupon.appliedPercent || 0}% OFF (Base Rate)`,
+            discountLabel:
+              parsed.coupon.discountLabel ||
+              `${parsed.coupon.appliedPercent || 0}% OFF ${(parsed.coupon.scope || resolveStationScope(parsed.stationCountry, parsed.pickupStation)) === "INTERNATIONAL" ? "no pacote" : "nas diárias"}`,
             message: parsed.coupon.benefitHeadline || parsed.coupon.message || "Cupom aplicado com sucesso!",
           });
           if (parsed.coupon.scope === "INTERNATIONAL" && paymentMethod === "BALCAO") {
@@ -2264,7 +2272,7 @@ export default function CheckoutPage() {
                       <p className="text-xs text-green-700">{couponResult.benefitHeadline || couponResult.message}</p>
                       {activeCouponDiscountBRL > 0 && (
                         <p className="text-xs font-black text-[#008d36] mt-0.5">
-                          Economia aplicada no Base Rate: -{fmtBRL(activeCouponDiscountBRL)}
+                          Economia aplicada {isBrazilReservation ? 'nas diárias' : 'no pacote'}: -{fmtBRL(activeCouponDiscountBRL)}
                         </p>
                       )}
                     </div>
@@ -2647,7 +2655,7 @@ export default function CheckoutPage() {
                             🎉 Benefício ativo — Cupom {couponCode.toUpperCase()}
                           </p>
                           <p className="text-[11px] text-emerald-800 font-medium leading-snug">
-                            Desconto de {couponResult.appliedPercent}% aplicado sobre o Base Rate (tarifa de locação).
+                            Desconto de {couponResult.appliedPercent}% aplicado {isBrazilReservation ? 'sobre as diárias (Brasil)' : 'sobre o pacote selecionado'}.
                           </p>
                         </div>
                         <span className="text-xs font-black text-[#008d36] bg-white border border-emerald-200 rounded-lg px-2 py-1 shrink-0 whitespace-nowrap">
@@ -2838,7 +2846,7 @@ export default function CheckoutPage() {
 
                         {isBalcaoOnly && nonSplitCouponBRL > 0 && couponResult && (
                           <div className="flex justify-between items-start gap-2 pt-1.5 border-t border-emerald-100 text-[#008d36] font-bold">
-                            <span className="truncate">🏷️ Cupom {couponCode.toUpperCase()} ({couponResult.appliedPercent}% no Base Rate)</span>
+                            <span className="truncate">🏷️ Cupom {couponCode.toUpperCase()} ({couponResult.appliedPercent}% {isBrazilReservation ? 'nas diárias' : 'no pacote'})</span>
                             <span className="shrink-0 whitespace-nowrap">-{fmtBRL(nonSplitCouponBRL)}</span>
                           </div>
                         )}
