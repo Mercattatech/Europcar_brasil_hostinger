@@ -5,7 +5,7 @@ import { authOptions } from '@/lib/authOptions';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { isOwnerAccountEmail, writeSecurityAudit, getClientMeta } from '@/lib/security/twoFactor';
 import { getPinHash, requireMcpPanel } from '@/lib/mcp/panelSession';
-import { isMcpEnabled, MCP_ENABLED_KEY } from '@/lib/mcp/tokens';
+import { invalidateMcpCaches, isMcpEnabled, MCP_ENABLED_KEY } from '@/lib/mcp/tokens';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,6 +31,7 @@ export async function POST(req: Request) {
     update: { value_ptBR: enabled ? 'true' : 'false' },
     create: { key: MCP_ENABLED_KEY, value_ptBR: enabled ? 'true' : 'false' },
   });
+  invalidateMcpCaches();
   const { ipAddress, userAgent } = getClientMeta(req);
   await writeSecurityAudit({
     actorEmail: panel.email,

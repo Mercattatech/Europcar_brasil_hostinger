@@ -130,34 +130,100 @@ function parseCd(raw: any): any {
   return raw;
 }
 
-async function summarize(gte: Date, lt: Date) {
-  const rows = await prisma.localReservation.findMany({
-    where: { createdAt: { gte, lt } },
-    select: { status: true, amountInCents: true, customerData: true },
-  });
-  let vendas = 0, faturamento = 0, pixPendentes = 0, canceladas = 0;
-  const porPagamento: Record<string, { qtd: number; valorBRL: number }> = {};
-  for (const r of rows) {
-    if (r.status === 'PENDING_PIX') pixPendentes++;
-    if (r.status.startsWith('CANCELLED')) canceladas++;
-    if (!NOT_SOLD.includes(r.status)) {
-      vendas++;
-      const v = (r.amountInCents || 0) / 100;
-      faturamento += v;
-      const pm = String(parseCd(r.customerData).paymentMethod || 'OUTRO').toUpperCase();
-      porPagamento[pm] = porPagamento[pm] || { qtd: 0, valorBRL: 0 };
-      porPagamento[pm].qtd++;
-      porPagamento[pm].valorBRL = Number((porPagamento[pm].valorBRL + v).toFixed(2));
-    }
-  }
+interface SummaryRow {
+  status: string;
+  amountInCents: number | null;
+  createdAt: Date;
+  paymentMethod: string | null;
+}
+
+function emptySummaryBucket() {
   return {
-    reservasCriadas: rows.length,
-    vendasConfirmadas: vendas,
-    faturamentoBRL: Number(faturamento.toFixed(2)),
-    ticketMedioBRL: vendas ? Number((faturamento / vendas).toFixed(2)) : 0,
-    pixPendentes,
-    canceladas,
-    porFormaPagamento: porPagamento,
+    total: 0,
+    vendas: 0,
+    faturamento: 0,
+    pixPendentes: 0,
+    canceladas: 0,
+    porPagamento: {} as Record<string, { qtd: number; valorBRL: number }>,
+  };
+}
+
+function accumulateBucket(b: ReturnType<typeof emptySummaryBucket>, r: SummaryRow) {
+  b.total++;
+  if (r.status === 'PENDING_PIX') b.pixPendentes++;
+  if (r.status.startsWith('CANCELLED')) b.canceladas++;
+  if (!NOT_SOLD.includes(r.status)) {
+    b.vendas++;
+    const v = (r.amountInCents || 0) / 100;
+    b.faturamento += v;
+    const pm = String(r.paymentMethod || 'OUTRO').toUpperCase();
+    b.porPagamento[pm] = b.porPagamento[pm] || { qtd: 0, valorBRL: 0 };
+    b.porPagamento[pm].qtd++;
+    b.porPagamento[pm].valorBRL = Number((b.porPagamento[pm].valorBRL + v).toFixed(2));
+  }
+}
+
+function formatSummaryBucket(b: ReturnType<typeof emptySummaryBucket>) {
+  return {
+    reservasCriadas: b.total,
+    vendasConfirmadas: b.vendas,
+    faturamentoBRL: Number(b.faturamento.toFixed(2)),
+    ticketMedioBRL: b.vendas ? Number((b.faturamento / b.vendas).toFixed(2)) : 0,
+    pixPendentes: b.pixPendentes,
+    canceladas: b.canceladas,
+    porFormaPagamento: b.porPagamento,
+  };
+}
+
+async function summarizeRanges(hoje: Date, amanha: Date, ontem: Date, mesInicio: Date) {
+  const earliest = ontem < mesInicio ? ontem : mesInicio;
+  let rows: SummaryRow[];
+  try {
+    rows = await prisma.$queryRaw<SummaryRow[]>`
+      SELECT
+        "status",
+        "amountInCents",
+        "createdAt",
+        CASE WHEN jsonb_typeof("customerData"::jsonb) = 'object' THEN ("customerData"::jsonb)->>'paymentMethod' ELSE NULL END AS "paymentMethod"
+      FROM "LocalReservation"
+      WHERE "createdAt" >= ${earliest} AND "createdAt" < ${amanha}
+    `;
+  } catch {
+    const fallback = await prisma.localReservation.findMany({
+      where: { createdAt: { gte: earliest, lt: amanha } },
+      orderBy: { createdAt: 'desc' },
+      take: 2000,
+      select: { status: true, amountInCents: true, customerData: true, createdAt: true },
+    });
+    rows = fallback.map((r) => ({
+      status: r.status,
+      amountInCents: r.amountInCents,
+      createdAt: r.createdAt,
+      paymentMethod: parseCd(r.customerData).paymentMethod || null,
+    }));
+  }
+
+  const hojeBucket = emptySummaryBucket();
+  const ontemBucket = emptySummaryBucket();
+  const mesBucket = emptySummaryBucket();
+
+  const hojeMs = hoje.getTime();
+  const amanhaMs = amanha.getTime();
+  const ontemMs = ontem.getTime();
+  const mesMs = mesInicio.getTime();
+
+  for (const r of rows) {
+    const t = new Date(r.createdAt).getTime();
+    if (t >= hojeMs && t < amanhaMs) accumulateBucket(hojeBucket, r);
+    if (t >= ontemMs && t < hojeMs) accumulateBucket(ontemBucket, r);
+    if (t >= mesMs && t < amanhaMs) accumulateBucket(mesBucket, r);
+  }
+
+  return {
+    fusoHorario: 'America/Sao_Paulo',
+    hoje: formatSummaryBucket(hojeBucket),
+    ontem: formatSummaryBucket(ontemBucket),
+    mesAtual: formatSummaryBucket(mesBucket),
   };
 }
 
@@ -243,12 +309,7 @@ export async function executeAdminTool(name: string, args: Record<string, any>, 
       const hoje = brtDayStart(0);
       const amanha = brtDayStart(1);
       const ontem = brtDayStart(-1);
-      return {
-        fusoHorario: 'America/Sao_Paulo',
-        hoje: await summarize(hoje, amanha),
-        ontem: await summarize(ontem, hoje),
-        mesAtual: await summarize(brtMonthStart(), amanha),
-      };
+      return summarizeRanges(hoje, amanha, ontem, brtMonthStart());
     }
 
     case 'listar_pix_pendentes': {

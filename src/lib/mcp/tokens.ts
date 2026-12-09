@@ -8,7 +8,70 @@ export type McpScope = 'READ' | 'WRITE';
 export const MCP_TOKEN_PREFIX = 'ecmcp_';
 export const MCP_ENABLED_KEY = 'MCP_ENABLED';
 
+const MCP_ENABLED_TTL_MS = 15_000;
+const TOKEN_CACHE_TTL_MS = 30_000;
+const TOKEN_CACHE_MAX = 200;
+const RATE_LIMIT_MAX_REQ = 120;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const USAGE_FLUSH_COUNT = 10;
+const USAGE_FLUSH_INTERVAL_MS = 30_000;
+
 let ensurePromise: Promise<void> | null = null;
+let enabledCache: { enabled: boolean; expiresAt: number } | null = null;
+const tokenCache = new Map<string, { row: any; user: { email: string | null; role: string; status: string }; expiresAt: number }>();
+const rateBuckets = new Map<string, number[]>();
+const usagePending = new Map<string, { count: number; lastFlushAt: number }>();
+
+export function invalidateMcpCaches(tokenId?: string): void {
+  enabledCache = null;
+  if (!tokenId) {
+    tokenCache.clear();
+    rateBuckets.clear();
+    return;
+  }
+  for (const [hash, entry] of tokenCache.entries()) {
+    if (entry.row?.id === tokenId) tokenCache.delete(hash);
+  }
+  rateBuckets.delete(tokenId);
+}
+
+function checkRateLimit(tokenId: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  if (rateBuckets.size > 500) {
+    for (const [k, list] of rateBuckets.entries()) {
+      if (!list.length || list[list.length - 1] <= cutoff) rateBuckets.delete(k);
+    }
+  }
+  const list = (rateBuckets.get(tokenId) || []).filter((ts) => ts > cutoff);
+  if (list.length >= RATE_LIMIT_MAX_REQ) {
+    rateBuckets.set(tokenId, list);
+    const oldest = list[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  list.push(now);
+  rateBuckets.set(tokenId, list);
+  return { allowed: true };
+}
+
+function recordTokenUsage(tokenId: string, ip: string): void {
+  const now = Date.now();
+  const state = usagePending.get(tokenId) || { count: 0, lastFlushAt: now };
+  state.count += 1;
+  if (state.count >= USAGE_FLUSH_COUNT || now - state.lastFlushAt >= USAGE_FLUSH_INTERVAL_MS) {
+    const delta = state.count;
+    state.count = 0;
+    state.lastFlushAt = now;
+    usagePending.set(tokenId, state);
+    prisma.mcpToken.update({
+      where: { id: tokenId },
+      data: { lastUsedAt: new Date(), lastUsedIp: ip, useCount: { increment: delta } },
+    }).catch(() => {});
+    return;
+  }
+  usagePending.set(tokenId, state);
+}
 
 /** Cria a tabela McpToken automaticamente (sem depender de migration no deploy). */
 export async function ensureMcpTables(): Promise<void> {
@@ -37,6 +100,7 @@ export async function ensureMcpTables(): Promise<void> {
         );
       `);
       await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "McpToken_userId_idx" ON "McpToken"("userId");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SecurityAuditLog_scope_createdAt_idx" ON "SecurityAuditLog"("scope", "createdAt");`);
     } catch (err: any) {
       console.error('[MCP] Aviso ao garantir tabela McpToken:', err?.message);
       ensurePromise = null;
@@ -102,9 +166,15 @@ export function normalizeAllowedIps(raw: string): { ok: boolean; value: string; 
 }
 
 export async function isMcpEnabled(): Promise<boolean> {
+  const now = Date.now();
+  if (enabledCache && enabledCache.expiresAt > now) {
+    return enabledCache.enabled;
+  }
   try {
     const block = await prisma.contentBlock.findUnique({ where: { key: MCP_ENABLED_KEY } });
-    return block?.value_ptBR !== 'false';
+    const enabled = block?.value_ptBR !== 'false';
+    enabledCache = { enabled, expiresAt: now + MCP_ENABLED_TTL_MS };
+    return enabled;
   } catch {
     return false;
   }
@@ -124,40 +194,69 @@ export interface McpAuthContext {
 export async function authenticateMcpToken(
   raw: string | null | undefined,
   ip: string
-): Promise<{ ok: true; ctx: McpAuthContext } | { ok: false; status: number; error: string; tokenId?: string; userEmail?: string }> {
+): Promise<
+  | { ok: true; ctx: McpAuthContext }
+  | { ok: false; status: number; error: string; tokenId?: string; userEmail?: string; retryAfterSec?: number }
+> {
   await ensureMcpTables();
   const token = String(raw || '').trim();
   if (!token.startsWith(MCP_TOKEN_PREFIX) || token.length < 30 || token.length > 120) {
     return { ok: false, status: 401, error: 'Token MCP ausente ou inválido.' };
   }
 
-  const row = await prisma.mcpToken.findUnique({ where: { tokenHash: hashMcpToken(token) } });
-  if (!row) return { ok: false, status: 401, error: 'Token MCP inválido.' };
+  const hash = hashMcpToken(token);
+  const now = Date.now();
+  let cached = tokenCache.get(hash);
+  if (cached && cached.expiresAt <= now) {
+    tokenCache.delete(hash);
+    cached = undefined;
+  }
+
+  let row: any;
+  let user: { email: string | null; role: string; status: string } | null;
+
+  if (cached) {
+    row = cached.row;
+    user = cached.user;
+  } else {
+    row = await prisma.mcpToken.findUnique({ where: { tokenHash: hash } });
+    if (!row) return { ok: false, status: 401, error: 'Token MCP inválido.' };
+    user = await prisma.user.findUnique({ where: { id: row.userId }, select: { email: true, role: true, status: true } });
+    if (user && !row.revokedAt) {
+      if (tokenCache.size >= TOKEN_CACHE_MAX) {
+        const firstKey = tokenCache.keys().next().value;
+        if (firstKey) tokenCache.delete(firstKey);
+      }
+      tokenCache.set(hash, { row, user, expiresAt: now + TOKEN_CACHE_TTL_MS });
+    }
+  }
+
   if (row.revokedAt) return { ok: false, status: 401, error: 'Token MCP revogado.', tokenId: row.id, userEmail: row.userEmail };
-  if (row.expiresAt && row.expiresAt < new Date()) {
+  if (row.expiresAt && new Date(row.expiresAt).getTime() < now) {
     return { ok: false, status: 401, error: 'Token MCP expirado. Gere um novo no painel.', tokenId: row.id, userEmail: row.userEmail };
   }
   if (!ipAllowed(row.allowedIps, ip)) {
     return { ok: false, status: 403, error: `IP ${ip} não liberado para este token.`, tokenId: row.id, userEmail: row.userEmail };
   }
 
-  const user = await prisma.user.findUnique({ where: { id: row.userId }, select: { email: true, role: true, status: true } });
   if (!user || user.status === 'BLOCKED' || !isAdminRole(user.role)) {
     return { ok: false, status: 403, error: 'O usuário dono deste token não tem mais acesso administrativo.', tokenId: row.id, userEmail: row.userEmail };
   }
 
-  // Limite de 90 chamadas por minuto por token
-  const recent = await prisma.securityAuditLog.count({
-    where: { scope: `MCP:${row.id}`, createdAt: { gte: new Date(Date.now() - 60_000) } },
-  });
-  if (recent >= 90) {
-    return { ok: false, status: 429, error: 'Limite de chamadas por minuto atingido para este token.', tokenId: row.id, userEmail: row.userEmail };
+  // Limite em memória de 120 chamadas/min por token (sem query pesada e sem retroalimentar 429)
+  const rl = checkRateLimit(row.id);
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      error: `Limite de chamadas por minuto atingido para este token. Aguarde ${rl.retryAfterSec || 15}s.`,
+      tokenId: row.id,
+      userEmail: row.userEmail,
+      retryAfterSec: rl.retryAfterSec,
+    };
   }
 
-  await prisma.mcpToken.update({
-    where: { id: row.id },
-    data: { lastUsedAt: new Date(), lastUsedIp: ip, useCount: { increment: 1 } },
-  }).catch(() => {});
+  recordTokenUsage(row.id, ip);
 
   return {
     ok: true,

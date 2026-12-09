@@ -4,7 +4,7 @@ import { isAdminRole } from '@/lib/sellerCommission';
 import { getClientMeta, writeSecurityAudit } from '@/lib/security/twoFactor';
 import { sendSecurityAlertEmail } from '@/lib/security/twoFactorEmail';
 import { requireMcpPanel } from '@/lib/mcp/panelSession';
-import { ensureMcpTables, generateMcpToken, normalizeAllowedIps } from '@/lib/mcp/tokens';
+import { ensureMcpTables, generateMcpToken, invalidateMcpCaches, normalizeAllowedIps } from '@/lib/mcp/tokens';
 import { mcpToolCatalog } from '@/lib/mcp/server';
 
 export const dynamic = 'force-dynamic';
@@ -109,6 +109,7 @@ export async function DELETE(req: Request) {
   if (row.revokedAt) return NextResponse.json({ success: true });
 
   await prisma.mcpToken.update({ where: { id }, data: { revokedAt: new Date(), revokedBy: panel.email } });
+  invalidateMcpCaches(id);
   const { ipAddress, userAgent } = getClientMeta(req);
   await writeSecurityAudit({
     actorEmail: panel.email,
