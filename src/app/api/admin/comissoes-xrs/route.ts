@@ -18,8 +18,12 @@ function parseCustomerData(cd: any): any {
   return cd;
 }
 
-function classifyPayment(status: string, parsed: any): 'PIX' | 'PIX_PENDING' | 'CREDIT_CARD' | 'BALCAO' {
-  const pm = parsed?.paymentMethod || (parsed?.cieloPaymentId && status === 'PENDING_PIX' ? 'PIX' : null);
+function classifyPayment(
+  status: string,
+  paymentMethod: string | null,
+  hasCieloPaymentId: boolean
+): 'PIX' | 'PIX_PENDING' | 'CREDIT_CARD' | 'BALCAO' {
+  const pm = paymentMethod || (hasCieloPaymentId && status === 'PENDING_PIX' ? 'PIX' : null);
   if (pm === 'PIX' || status === 'PENDING_PIX') {
     if (status === 'CONFIRMED_PREPAID' || status === 'CONFIRMED' || status === 'ON_REQUEST') {
       return 'PIX';
@@ -45,12 +49,182 @@ function normalizeIsoDate(raw: any): string | null {
 }
 
 function toBrtDateString(d: Date): string {
-  // Converte Date para YYYY-MM-DD no fuso UTC-3 (Brasília)
   const brt = new Date(d.getTime() - 3 * 60 * 60 * 1000);
   return brt.toISOString().slice(0, 10);
 }
 
+function csvCell(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return '';
+  const s = String(v).replace(/"/g, '""');
+  return `"${s}"`;
+}
+
 const OP_CODES = new Set(['R', 'S', 'CF', 'CC', 'CP', 'CO', 'TD', 'NS']);
+
+interface ProjectedRow {
+  id: string;
+  resNumber: string | null;
+  merchantOrderId: string;
+  amountInCents: number | null;
+  status: string;
+  operationalStatus: string | null;
+  createdAt: Date;
+  netAmount: any;
+  netCurrency: string | null;
+  markupAmount: any;
+  exchangeRate: any;
+  totalAmount: any;
+  totalAmountBrl: any;
+  paymentMethod: string | null;
+  cieloPaymentId: string | null;
+  nome: string | null;
+  sobrenome: string | null;
+  email: string | null;
+  pickupStation: string | null;
+  returnStation: string | null;
+  pickupDate: string | null;
+  returnDate: string | null;
+  contractID: string | null;
+  tariffType: string | null;
+  carCategory: string | null;
+  couponCode: string | null;
+  xrsSource: string | null;
+  onlineDueBrl: any;
+  counterDueBrl: any;
+  quoteRaw: any;
+  optionalInsurances: any;
+}
+
+async function fetchProjectedRows(): Promise<ProjectedRow[]> {
+  try {
+    return await prisma.$queryRaw<ProjectedRow[]>`
+      WITH base AS (
+        SELECT
+          id,
+          "resNumber",
+          "merchantOrderId",
+          "amountInCents",
+          status,
+          "operationalStatus",
+          "createdAt",
+          "net_amount" AS "netAmount",
+          "net_currency" AS "netCurrency",
+          "markup_amount" AS "markupAmount",
+          "exchange_rate" AS "exchangeRate",
+          "total_amount" AS "totalAmount",
+          "total_amount_brl" AS "totalAmountBrl",
+          "xrs_quote_breakdown" AS breakdown,
+          CASE
+            WHEN jsonb_typeof("customerData"::jsonb) = 'object' THEN "customerData"::jsonb
+            WHEN jsonb_typeof("customerData"::jsonb) = 'string' AND left(("customerData"::jsonb #>> '{}'), 1) = '{'
+              THEN ("customerData"::jsonb #>> '{}')::jsonb
+            ELSE '{}'::jsonb
+          END AS cd
+        FROM "LocalReservation"
+      )
+      SELECT
+        id,
+        "resNumber",
+        "merchantOrderId",
+        "amountInCents",
+        status,
+        "operationalStatus",
+        "createdAt",
+        "netAmount",
+        "netCurrency",
+        "markupAmount",
+        "exchangeRate",
+        "totalAmount",
+        "totalAmountBrl",
+        cd->>'paymentMethod' AS "paymentMethod",
+        cd->>'cieloPaymentId' AS "cieloPaymentId",
+        cd->>'nome' AS "nome",
+        cd->>'sobrenome' AS "sobrenome",
+        cd->>'email' AS "email",
+        cd#>>'{booking,pickupStation}' AS "pickupStation",
+        cd#>>'{booking,returnStation}' AS "returnStation",
+        cd#>>'{booking,pickupDate}' AS "pickupDate",
+        cd#>>'{booking,returnDate}' AS "returnDate",
+        cd#>>'{booking,contractID}' AS "contractID",
+        cd#>>'{booking,tariffType}' AS "tariffType",
+        COALESCE(
+          cd#>>'{booking,car,carCategoryCode}',
+          cd#>>'{booking,car,carCategorySample}',
+          cd#>>'{booking,car,name}'
+        ) AS "carCategory",
+        cd#>>'{couponData,code}' AS "couponCode",
+        breakdown->>'source' AS "xrsSource",
+        (breakdown->>'onlineDueBrl')::double precision AS "onlineDueBrl",
+        (breakdown->>'counterDueBrl')::double precision AS "counterDueBrl",
+        breakdown->'quoteRaw' AS "quoteRaw",
+        breakdown->'optionalInsurances' AS "optionalInsurances"
+      FROM base
+      ORDER BY "createdAt" DESC
+    `;
+  } catch (sqlErr) {
+    console.warn('[comissoes-xrs GET] Fallback para findMany:', (sqlErr as any)?.message);
+    const rows = await prisma.localReservation.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        resNumber: true,
+        merchantOrderId: true,
+        amountInCents: true,
+        status: true,
+        operationalStatus: true,
+        createdAt: true,
+        customerData: true,
+        netAmount: true,
+        netCurrency: true,
+        markupAmount: true,
+        exchangeRate: true,
+        totalAmount: true,
+        totalAmountBrl: true,
+        xrsQuoteBreakdown: true,
+      },
+    });
+    return rows.map((row) => {
+      const parsed = parseCustomerData(row.customerData);
+      const booking = parsed?.booking || {};
+      const bd = (row.xrsQuoteBreakdown && typeof row.xrsQuoteBreakdown === 'object'
+        ? row.xrsQuoteBreakdown
+        : null) as XrsQuoteBreakdown | null;
+      return {
+        id: row.id,
+        resNumber: row.resNumber,
+        merchantOrderId: row.merchantOrderId,
+        amountInCents: row.amountInCents,
+        status: row.status,
+        operationalStatus: row.operationalStatus,
+        createdAt: row.createdAt,
+        netAmount: row.netAmount,
+        netCurrency: row.netCurrency,
+        markupAmount: row.markupAmount,
+        exchangeRate: row.exchangeRate,
+        totalAmount: row.totalAmount,
+        totalAmountBrl: row.totalAmountBrl,
+        paymentMethod: parsed?.paymentMethod ? String(parsed.paymentMethod) : null,
+        cieloPaymentId: parsed?.cieloPaymentId ? String(parsed.cieloPaymentId) : null,
+        nome: parsed?.nome ? String(parsed.nome) : null,
+        sobrenome: parsed?.sobrenome ? String(parsed.sobrenome) : null,
+        email: parsed?.email ? String(parsed.email) : null,
+        pickupStation: booking?.pickupStation ? String(booking.pickupStation) : null,
+        returnStation: booking?.returnStation ? String(booking.returnStation) : null,
+        pickupDate: booking?.pickupDate ? String(booking.pickupDate) : null,
+        returnDate: booking?.returnDate ? String(booking.returnDate) : null,
+        contractID: booking?.contractID ? String(booking.contractID) : null,
+        tariffType: booking?.tariffType ? String(booking.tariffType) : null,
+        carCategory: booking?.car?.carCategoryCode || booking?.car?.carCategorySample || booking?.car?.name || null,
+        couponCode: parsed?.couponData?.code ? String(parsed.couponData.code) : null,
+        xrsSource: bd?.source ?? null,
+        onlineDueBrl: bd?.onlineDueBrl ?? null,
+        counterDueBrl: bd?.counterDueBrl ?? null,
+        quoteRaw: bd?.quoteRaw ?? null,
+        optionalInsurances: bd?.optionalInsurances ?? null,
+      };
+    });
+  }
+}
 
 export async function GET(request: Request) {
   if (!(await checkAdmin())) {
@@ -70,53 +244,35 @@ export async function GET(request: Request) {
     const statusFilter = (searchParams.get('status') || 'NOT_CANCELLED').trim().toUpperCase();
     const netStatusFilter = (searchParams.get('netStatus') || 'ALL').trim().toUpperCase();
     const searchQ = (searchParams.get('q') || '').trim().toLowerCase();
+    const isCsvExport = searchParams.get('export') === 'csv';
+    const page = Math.max(1, Number(searchParams.get('page')) || 1);
+    const pageSize = Math.min(100, Math.max(10, Number(searchParams.get('pageSize')) || 25));
 
-    const [rateCfg, allRows] = await Promise.all([
+    const [rateCfg, projectedRows] = await Promise.all([
       prisma.contentBlock.findUnique({ where: { key: 'COMMISSION_RATE' } }),
-      prisma.localReservation.findMany({
-        orderBy: { createdAt: 'desc' },
-        select: {
-          id: true,
-          resNumber: true,
-          merchantOrderId: true,
-          amountInCents: true,
-          status: true,
-          operationalStatus: true,
-          createdAt: true,
-          updatedAt: true,
-          customerData: true,
-          netAmount: true,
-          netCurrency: true,
-          markupAmount: true,
-          exchangeRate: true,
-          totalAmount: true,
-          totalAmountBrl: true,
-          xrsQuoteBreakdown: true,
-        },
-      }),
+      fetchProjectedRows(),
     ]);
 
     const rate = rateCfg?.value_ptBR ? parseFloat(rateCfg.value_ptBR) || 0 : 0;
 
     const stationsSet = new Set<string>();
-    const mappedRows = allRows.map((row) => {
-      const parsed = parseCustomerData(row.customerData);
-      const booking = parsed?.booking || {};
-      const pickupStation = booking?.pickupStation ? String(booking.pickupStation).trim().toUpperCase() : null;
-      const returnStation = booking?.returnStation ? String(booking.returnStation).trim().toUpperCase() : pickupStation;
+    const mappedRows = projectedRows.map((row) => {
+      const pickupStation = row.pickupStation ? String(row.pickupStation).trim().toUpperCase() : null;
+      const returnStation = row.returnStation ? String(row.returnStation).trim().toUpperCase() : pickupStation;
       if (pickupStation) stationsSet.add(pickupStation);
 
-      const pickupDateIso = normalizeIsoDate(booking?.pickupDate);
-      const returnDateIso = normalizeIsoDate(booking?.returnDate);
-      const createdAtIsoBrt = toBrtDateString(row.createdAt);
+      const pickupDateIso = normalizeIsoDate(row.pickupDate);
+      const returnDateIso = normalizeIsoDate(row.returnDate);
+      const createdAtIsoBrt = toBrtDateString(new Date(row.createdAt));
 
-      const tipoPagamento = classifyPayment(row.status, parsed);
+      const tipoPagamento = classifyPayment(row.status, row.paymentMethod, !!row.cieloPaymentId);
       const opStatus = String(row.operationalStatus || 'R').trim().toUpperCase();
       const checkedOut = opStatus === 'CO';
 
-      const cid = String(booking?.contractID || '').trim();
-      const tarifa = cid === '56935495' ? 'ETO_ZERO' : cid === '56935466' || booking?.tariffType === 'ETO' ? 'ETO' : cid ? 'POA' : null;
+      const cid = String(row.contractID || '').trim();
+      const tarifa = cid === '56935495' ? 'ETO_ZERO' : cid === '56935466' || row.tariffType === 'ETO' ? 'ETO' : cid ? 'POA' : null;
 
+      const lightBreakdown = row.quoteRaw ? ({ quoteRaw: row.quoteRaw } as Partial<XrsQuoteBreakdown>) : null;
       const metrics = computeDisplayMetricsFromDb({
         netAmount: row.netAmount,
         netCurrency: row.netCurrency,
@@ -124,12 +280,8 @@ export async function GET(request: Request) {
         exchangeRate: row.exchangeRate,
         totalAmount: row.totalAmount,
         totalAmountBrl: row.totalAmountBrl,
-        xrsQuoteBreakdown: row.xrsQuoteBreakdown,
+        xrsQuoteBreakdown: lightBreakdown,
       });
-
-      const breakdown = (row.xrsQuoteBreakdown && typeof row.xrsQuoteBreakdown === 'object'
-        ? row.xrsQuoteBreakdown
-        : null) as XrsQuoteBreakdown | null;
 
       const cieloPaidBrl = row.amountInCents ? round2(row.amountInCents / 100) : 0;
       const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && row.status !== 'CANCELLED';
@@ -137,19 +289,28 @@ export async function GET(request: Request) {
       const baseComissaoBrl = metrics.hasNet && metrics.markupBrl !== null ? Math.max(0, round2(metrics.markupBrl)) : null;
       const comissaoBrl = geraComissao && baseComissaoBrl !== null ? round2(baseComissaoBrl * (rate / 100)) : 0;
 
-      const customerName = `${parsed?.nome || ''} ${parsed?.sobrenome || ''}`.trim() || '—';
-      const customerEmail = parsed?.email ? String(parsed.email) : '';
-      const carCategory = booking?.car?.carCategoryCode || booking?.car?.carCategorySample || booking?.car?.name || null;
-      const couponCode = parsed?.couponData?.code ? String(parsed.couponData.code).toUpperCase() : null;
+      const customerName = `${row.nome || ''} ${row.sobrenome || ''}`.trim() || '—';
+      const customerEmail = row.email ? String(row.email) : '';
+      const couponCode = row.couponCode ? String(row.couponCode).toUpperCase() : null;
 
-      const optionalTotalBrl = breakdown?.optionalInsurances?.length
+      const optArr = Array.isArray(row.optionalInsurances) ? row.optionalInsurances : [];
+      const optionalTotalBrl = optArr.length
         ? round2(
-            breakdown.optionalInsurances.reduce((acc, ins) => {
-              const v = ins.rentalPriceBrlAI ?? ins.rentalPriceAI ?? 0;
+            optArr.reduce((acc: number, ins: any) => {
+              const v = Number(ins?.rentalPriceBrlAI ?? ins?.rentalPriceAI ?? 0);
               return acc + (Number.isFinite(v) ? v : 0);
             }, 0)
           )
         : 0;
+
+      const onlineDueBrl =
+        row.onlineDueBrl !== null && row.onlineDueBrl !== undefined && Number.isFinite(Number(row.onlineDueBrl))
+          ? round2(Number(row.onlineDueBrl))
+          : null;
+      const counterDueBrl =
+        row.counterDueBrl !== null && row.counterDueBrl !== undefined && Number.isFinite(Number(row.counterDueBrl))
+          ? round2(Number(row.counterDueBrl))
+          : null;
 
       return {
         id: row.id,
@@ -166,7 +327,7 @@ export async function GET(request: Request) {
         returnStation,
         contractID: cid || null,
         tarifa,
-        carCategory,
+        carCategory: row.carCategory,
         couponCode,
         customerName,
         customerEmail,
@@ -186,32 +347,28 @@ export async function GET(request: Request) {
         baseComissaoBrl,
         comissaoBrl,
         optionalTotalBrl,
-        xrsSource: breakdown?.source ?? null,
-        xrsBreakdown: breakdown,
+        onlineDueBrl,
+        counterDueBrl,
+        xrsSource: row.xrsSource ?? null,
       };
     });
 
     const filtered = mappedRows.filter((r) => {
-      // Filtro de data (Data da reserva ou Data de retirada/checkout)
       const refDate = dateField === 'pickupDate' ? r.pickupDate : r.createdAtIsoBrt;
       if (startDate && (!refDate || refDate < startDate)) return false;
       if (endDate && (!refDate || refDate > endDate)) return false;
 
-      // Filtro de estação
       if (stationFilter !== 'ALL' && (r.pickupStation || '') !== stationFilter) return false;
 
-      // Filtro de pagamento: Todos | Cartão + PIX | Cartão | PIX | Balcão | PIX Pendente
       if (paymentFilter === 'ONLINE') {
         if (r.tipoPagamento !== 'CREDIT_CARD' && r.tipoPagamento !== 'PIX') return false;
       } else if (paymentFilter !== 'ALL') {
         if (r.tipoPagamento !== paymentFilter) return false;
       }
 
-      // Filtro de check-out do carro (status operacional CO)
       if (checkoutFilter === 'CHECKED_OUT' && !r.checkedOut) return false;
       if (checkoutFilter === 'NOT_CHECKED_OUT' && r.checkedOut) return false;
 
-      // Filtro de status (sistema ou operacional)
       if (statusFilter === 'NOT_CANCELLED') {
         if (r.status === 'CANCELLED' || r.operationalStatus === 'CC' || r.operationalStatus === 'CP') return false;
       } else if (statusFilter === 'CONFIRMED') {
@@ -226,11 +383,9 @@ export async function GET(request: Request) {
         if (r.operationalStatus !== statusFilter) return false;
       }
 
-      // Filtro de disponibilidade do NET
       if (netStatusFilter === 'AVAILABLE' && !r.hasNet) return false;
       if (netStatusFilter === 'UNAVAILABLE' && r.hasNet) return false;
 
-      // Busca livre
       if (searchQ) {
         const hay = [r.resNumber || '', r.merchantOrderId || '', r.customerName || '', r.customerEmail || '', r.pickupStation || '']
           .join(' ')
@@ -241,7 +396,7 @@ export async function GET(request: Request) {
       return true;
     });
 
-    // Totalizadores em BRL estritamente sobre o conjunto filtrado
+    // Totalizadores em BRL sobre TODAS as reservas filtradas
     let totalNetBrl = 0;
     let totalMarkupBrl = 0;
     let totalAmountBrl = 0;
@@ -266,8 +421,8 @@ export async function GET(request: Request) {
       if (r.totalBrl !== null) totalAmountBrl += r.totalBrl;
       totalComissaoBrl += r.comissaoBrl || 0;
       totalCieloPaidBrl += r.cieloPaidBrl || 0;
-      if (r.xrsBreakdown?.onlineDueBrl != null) totalOnlineXrsBrl += r.xrsBreakdown.onlineDueBrl;
-      if (r.xrsBreakdown?.counterDueBrl != null) totalCounterXrsBrl += r.xrsBreakdown.counterDueBrl;
+      if (r.onlineDueBrl != null) totalOnlineXrsBrl += r.onlineDueBrl;
+      if (r.counterDueBrl != null) totalCounterXrsBrl += r.counterDueBrl;
       if (r.checkedOut) checkedOutCount += 1;
     }
 
@@ -287,11 +442,172 @@ export async function GET(request: Request) {
       totalCieloPaidBrl: round2(totalCieloPaidBrl),
     };
 
+    if (isCsvExport) {
+      const headers = [
+        'Reserva',
+        'Pedido',
+        'Data Reserva (BRT)',
+        'Data Retirada',
+        'Data Devolucao',
+        'Estacao Retirada',
+        'Estacao Devolucao',
+        'Tarifa',
+        'Categoria',
+        'Cliente',
+        'Email',
+        'Pagamento',
+        'Status Sistema',
+        'Status Operacional XRS',
+        'Check-out Realizado (CO)',
+        'Disponibilidade NET',
+        'Moeda Origem',
+        'Cambio XRS',
+        'Net (Moeda Origem)',
+        'Net (BRL)',
+        'Markup (Moeda Origem)',
+        'Markup (BRL)',
+        'Total XRS (Moeda Origem)',
+        'Total XRS (BRL)',
+        '% Markup sobre Net',
+        'Base Comissao (BRL)',
+        `Comissao (${rate}%) BRL`,
+        'Online XRS PayerList (BRL)',
+        'Balcao XRS PayerList (BRL)',
+        'Opcionais Type O Fora do Net (BRL)',
+        'Valor Cobrado Cielo/Site (BRL)',
+        'Origem Snapshot XRS',
+      ];
+
+      const lines = [headers.map(csvCell).join(';')];
+      for (const r of filtered) {
+        lines.push(
+          [
+            r.resNumber || '—',
+            r.merchantOrderId,
+            r.createdAtIsoBrt,
+            r.pickupDate || '',
+            r.returnDate || '',
+            r.pickupStation || '',
+            r.returnStation || '',
+            r.tarifa || '',
+            r.carCategory || '',
+            r.customerName,
+            r.customerEmail,
+            r.tipoPagamento,
+            r.status,
+            r.operationalStatus,
+            r.checkedOut ? 'SIM' : 'NAO',
+            r.hasNet ? 'DISPONIVEL' : 'NET INDISPONIVEL',
+            r.netCurrency || '',
+            r.exchangeRate !== null ? r.exchangeRate.toFixed(6).replace('.', ',') : '',
+            r.hasNet && r.netLocal !== null ? r.netLocal.toFixed(2).replace('.', ',') : '—',
+            r.hasNet && r.netBrl !== null ? r.netBrl.toFixed(2).replace('.', ',') : '—',
+            r.hasNet && r.markupLocal !== null ? r.markupLocal.toFixed(2).replace('.', ',') : '—',
+            r.hasNet && r.markupBrl !== null ? r.markupBrl.toFixed(2).replace('.', ',') : '—',
+            r.totalLocal !== null ? r.totalLocal.toFixed(2).replace('.', ',') : '—',
+            r.totalBrl !== null ? r.totalBrl.toFixed(2).replace('.', ',') : '—',
+            r.hasNet && r.markupPercent !== null ? r.markupPercent.toFixed(2).replace('.', ',') + '%' : '—',
+            r.baseComissaoBrl !== null ? r.baseComissaoBrl.toFixed(2).replace('.', ',') : '—',
+            r.comissaoBrl.toFixed(2).replace('.', ','),
+            r.onlineDueBrl != null ? r.onlineDueBrl.toFixed(2).replace('.', ',') : '',
+            r.counterDueBrl != null ? r.counterDueBrl.toFixed(2).replace('.', ',') : '',
+            r.optionalTotalBrl ? r.optionalTotalBrl.toFixed(2).replace('.', ',') : '0,00',
+            r.cieloPaidBrl.toFixed(2).replace('.', ','),
+            r.xrsSource || '',
+          ]
+            .map(csvCell)
+            .join(';')
+        );
+      }
+
+      lines.push(
+        [
+          'TOTAIS FILTRADOS',
+          `${totals.count} reservas`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          `${totals.checkedOutCount} CO`,
+          `${totals.withNetCount} com NET / ${totals.unavailableNetCount} indisponiveis`,
+          'BRL',
+          '',
+          '',
+          totals.totalNetBrl.toFixed(2).replace('.', ','),
+          '',
+          totals.totalMarkupBrl.toFixed(2).replace('.', ','),
+          '',
+          totals.totalAmountBrl.toFixed(2).replace('.', ','),
+          totals.weightedMarkupPercent !== null ? totals.weightedMarkupPercent.toFixed(2).replace('.', ',') + '%' : '—',
+          totals.totalBaseComissaoBrl.toFixed(2).replace('.', ','),
+          totals.totalComissaoBrl.toFixed(2).replace('.', ','),
+          totals.totalOnlineXrsBrl.toFixed(2).replace('.', ','),
+          totals.totalCounterXrsBrl.toFixed(2).replace('.', ','),
+          '',
+          totals.totalCieloPaidBrl.toFixed(2).replace('.', ','),
+          '',
+        ]
+          .map(csvCell)
+          .join(';')
+      );
+
+      return new NextResponse('\uFEFF' + lines.join('\n'), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="comissoes-xrs-net_${toBrtDateString(new Date())}.csv"`,
+        },
+      });
+    }
+
+    const totalItems = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const startIdx = (safePage - 1) * pageSize;
+    const pageRows = filtered.slice(startIdx, startIdx + pageSize);
+
+    // Carrega o xrsQuoteBreakdown completo somente para os itens da página atual
+    const pageIds = pageRows.map((r) => r.id);
+    const breakdownById = new Map<string, XrsQuoteBreakdown | null>();
+    if (pageIds.length > 0) {
+      const details = await prisma.localReservation.findMany({
+        where: { id: { in: pageIds } },
+        select: { id: true, xrsQuoteBreakdown: true },
+      });
+      for (const d of details) {
+        breakdownById.set(
+          d.id,
+          d.xrsQuoteBreakdown && typeof d.xrsQuoteBreakdown === 'object'
+            ? (d.xrsQuoteBreakdown as unknown as XrsQuoteBreakdown)
+            : null
+        );
+      }
+    }
+
+    const reservationsWithDetails = pageRows.map((r) => ({
+      ...r,
+      xrsBreakdown: breakdownById.get(r.id) ?? null,
+    }));
+
     return NextResponse.json({
       rate,
       stations: Array.from(stationsSet).sort(),
       totals,
-      reservations: filtered,
+      pagination: {
+        page: safePage,
+        pageSize,
+        totalItems,
+        totalPages,
+      },
+      reservations: reservationsWithDetails,
       totalRecordsInDb: mappedRows.length,
     });
   } catch (error: any) {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 
 type PaymentFilter = "ALL" | "ONLINE" | "CREDIT_CARD" | "PIX" | "BALCAO" | "PIX_PENDING";
 type CheckoutFilter = "ALL" | "CHECKED_OUT" | "NOT_CHECKED_OUT";
@@ -104,6 +104,8 @@ interface ReservationRow {
   baseComissaoBrl: number | null;
   comissaoBrl: number;
   optionalTotalBrl: number;
+  onlineDueBrl: number | null;
+  counterDueBrl: number | null;
   xrsSource: string | null;
   xrsBreakdown: XrsBreakdown | null;
 }
@@ -164,12 +166,6 @@ function formatDateBr(iso: string | null | undefined): string {
   return `${d}/${m}/${y}`;
 }
 
-function csvCell(v: string | number | null | undefined): string {
-  if (v === null || v === undefined) return "";
-  const s = String(v).replace(/"/g, '""');
-  return `"${s}"`;
-}
-
 export default function PainelComissoesXrsPage() {
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [stations, setStations] = useState<string[]>([]);
@@ -191,6 +187,16 @@ export default function PainelComissoesXrsPage() {
   const [netStatusFilter, setNetStatusFilter] = useState<NetStatusFilter>("ALL");
   const [searchText, setSearchText] = useState<string>("");
 
+  // Paginação
+  const [page, setPage] = useState<number>(1);
+  const [pageSize] = useState<number>(25);
+  const [pagination, setPagination] = useState<{
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+  }>({ page: 1, pageSize: 25, totalItems: 0, totalPages: 1 });
+
   // Detalhes expansíveis XRS
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
@@ -204,6 +210,21 @@ export default function PainelComissoesXrsPage() {
   } | null>(null);
   const [backfilling, setBackfilling] = useState<boolean>(false);
   const [backfillMsg, setBackfillMsg] = useState<string>("");
+  const stopBackfillRef = useRef<boolean>(false);
+
+  const buildFilterParams = useCallback(() => {
+    const params = new URLSearchParams();
+    params.set("dateField", dateField);
+    if (startDate) params.set("startDate", startDate);
+    if (endDate) params.set("endDate", endDate);
+    if (stationFilter !== "ALL") params.set("station", stationFilter);
+    if (paymentFilter !== "ALL") params.set("payment", paymentFilter);
+    if (checkoutFilter !== "ALL") params.set("checkout", checkoutFilter);
+    if (statusFilter) params.set("status", statusFilter);
+    if (netStatusFilter !== "ALL") params.set("netStatus", netStatusFilter);
+    if (searchText.trim()) params.set("q", searchText.trim());
+    return params;
+  }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, searchText]);
 
   const fetchBackfillStatus = useCallback(async () => {
     try {
@@ -221,33 +242,37 @@ export default function PainelComissoesXrsPage() {
     setLoading(true);
     setError("");
     try {
-      const params = new URLSearchParams();
-      params.set("dateField", dateField);
-      if (startDate) params.set("startDate", startDate);
-      if (endDate) params.set("endDate", endDate);
-      if (stationFilter !== "ALL") params.set("station", stationFilter);
-      if (paymentFilter !== "ALL") params.set("payment", paymentFilter);
-      if (checkoutFilter !== "ALL") params.set("checkout", checkoutFilter);
-      if (statusFilter) params.set("status", statusFilter);
-      if (netStatusFilter !== "ALL") params.set("netStatus", netStatusFilter);
-      if (searchText.trim()) params.set("q", searchText.trim());
+      const params = buildFilterParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
 
       const res = await fetch(`/api/admin/comissoes-xrs?${params.toString()}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        setError(errData?.error || `Erro HTTP ${res.status} ao carregar relatório`);
+        return;
+      }
       const d = await res.json();
-      if (!res.ok || d.error) {
-        setError(d.error || "Erro ao carregar relatório");
+      if (d.error) {
+        setError(d.error);
       } else {
         setRows(Array.isArray(d.reservations) ? d.reservations : []);
         setStations(Array.isArray(d.stations) ? d.stations : []);
         setRate(Number(d.rate || 0));
         setTotals(d.totals || null);
         setTotalRecordsInDb(Number(d.totalRecordsInDb || 0));
+        if (d.pagination) setPagination(d.pagination);
       }
     } catch {
       setError("Erro de conexão com o servidor");
     } finally {
       setLoading(false);
     }
+  }, [buildFilterParams, page, pageSize]);
+
+  // Resetar para página 1 quando qualquer filtro muda
+  useEffect(() => {
+    setPage(1);
   }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, searchText]);
 
   useEffect(() => {
@@ -258,7 +283,10 @@ export default function PainelComissoesXrsPage() {
     fetchBackfillStatus();
   }, [fetchBackfillStatus]);
 
-  const runBackfill = async (mode: "pending" | "all", useXrsFallback = true) => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const runBackfill = async (mode: "pending" | "missing_xrs" | "all", useXrsFallback = false) => {
+    stopBackfillRef.current = false;
     setBackfilling(true);
     let processedTotal = 0;
     let fromLog = 0;
@@ -266,27 +294,62 @@ export default function PainelComissoesXrsPage() {
     let unavail = 0;
     let checkoutSynced = 0;
     let offset = 0;
+    const batchSize = mode === "missing_xrs" ? 4 : 10;
+    const modeLabel =
+      mode === "pending"
+        ? "pendentes (LogXRS rápido)"
+        : mode === "missing_xrs"
+          ? "faltantes no XRS + Check-out"
+          : "todas via LogXRS";
 
     try {
-      for (let i = 0; i < 200; i++) {
-        setBackfillMsg(
-          `Processando histórico (${mode === "all" ? "todas as reservas" : "pendentes"})... ${processedTotal} analisadas | ${fromLog} LogXRS · ${fromXrs} XRS · ${unavail} indisponíveis · ${checkoutSynced} check-outs sincronizados`
-        );
-        const res = await fetch("/api/admin/comissoes-xrs/backfill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode,
-            useXrsFallback,
-            batchSize: useXrsFallback ? 12 : 25,
-            offset,
-          }),
-        });
-        const d = await res.json();
-        if (!res.ok || d.error) {
-          setBackfillMsg(`Erro no backfill: ${d.error || res.status}`);
+      for (let i = 0; i < 400; i++) {
+        if (stopBackfillRef.current) {
+          setBackfillMsg(
+            `Pausado pelo usuário após ${processedTotal} reservas (${fromLog} LogXRS · ${fromXrs} XRS · ${unavail} indisponíveis · ${checkoutSynced} check-outs atualizados).`
+          );
           break;
         }
+
+        setBackfillMsg(
+          `Processando ${modeLabel}... ${processedTotal} analisadas | ${fromLog} LogXRS · ${fromXrs} XRS · ${unavail} indisponíveis · ${checkoutSynced} check-outs`
+        );
+
+        let d: any = null;
+        let lastErr = "";
+
+        // Auto-retry até 3x para erros transitórios 502/504/rede
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          if (stopBackfillRef.current) break;
+          try {
+            const res = await fetch("/api/admin/comissoes-xrs/backfill", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mode, useXrsFallback, batchSize, offset }),
+            });
+            const body = await res.json().catch(() => null);
+            if (res.ok && body && !body.error) {
+              d = body;
+              break;
+            }
+            lastErr = body?.error || `HTTP ${res.status}`;
+            if (res.status < 500 && res.status !== 429) break;
+          } catch (e: any) {
+            lastErr = e?.message || "Erro de rede";
+          }
+          if (attempt < 3) {
+            setBackfillMsg(`Instabilidade temporária (${lastErr}). Tentando novamente (${attempt}/3)...`);
+            await sleep(2000);
+          }
+        }
+
+        if (!d) {
+          setBackfillMsg(
+            `Interrompido após ${processedTotal} reservas (${lastErr}). Você pode retomar a qualquer momento.`
+          );
+          break;
+        }
+
         processedTotal += d.processed || 0;
         fromLog += d.filledFromLog || 0;
         fromXrs += d.filledFromXrs || 0;
@@ -296,13 +359,11 @@ export default function PainelComissoesXrsPage() {
 
         if ((d.remaining || 0) <= 0 || (d.processed || 0) === 0) {
           setBackfillMsg(
-            `Concluído: ${processedTotal} reservas processadas (${fromLog} via LogXRS, ${fromXrs} via XRS, ${unavail} net indisponível, ${checkoutSynced} status de check-out atualizados).`
+            `Concluído (${modeLabel}): ${processedTotal} processadas (${fromLog} via LogXRS, ${fromXrs} via XRS, ${unavail} net indisponível, ${checkoutSynced} status de check-out sincronizados).`
           );
           break;
         }
       }
-    } catch {
-      setBackfillMsg("Erro de conexão durante o processamento histórico.");
     } finally {
       setBackfilling(false);
       await Promise.all([fetchReport(), fetchBackfillStatus()]);
@@ -351,130 +412,17 @@ export default function PainelComissoesXrsPage() {
   };
 
   const exportCsv = () => {
-    const headers = [
-      "Reserva",
-      "Pedido",
-      "Data Reserva (BRT)",
-      "Data Retirada",
-      "Data Devolucao",
-      "Estacao Retirada",
-      "Estacao Devolucao",
-      "Tarifa",
-      "Categoria",
-      "Cliente",
-      "Email",
-      "Pagamento",
-      "Status Sistema",
-      "Status Operacional XRS",
-      "Check-out Realizado (CO)",
-      "Disponibilidade NET",
-      "Moeda Origem",
-      "Cambio XRS",
-      "Net (Moeda Origem)",
-      "Net (BRL)",
-      "Markup (Moeda Origem)",
-      "Markup (BRL)",
-      "Total XRS (Moeda Origem)",
-      "Total XRS (BRL)",
-      "% Markup sobre Net",
-      "Base Comissao (BRL)",
-      `Comissao (${rate}%) BRL`,
-      "Online XRS PayerList (BRL)",
-      "Balcao XRS PayerList (BRL)",
-      "Opcionais Type O Fora do Net (BRL)",
-      "Valor Cobrado Cielo/Site (BRL)",
-      "Origem Snapshot XRS",
-    ];
-
-    const lines = [headers.map(csvCell).join(";")];
-    for (const r of rows) {
-      const rowCells = [
-        r.resNumber || "—",
-        r.merchantOrderId,
-        r.createdAtIsoBrt,
-        r.pickupDate || "",
-        r.returnDate || "",
-        r.pickupStation || "",
-        r.returnStation || "",
-        r.tarifa || "",
-        r.carCategory || "",
-        r.customerName,
-        r.customerEmail,
-        r.tipoPagamento,
-        r.status,
-        r.operationalStatus,
-        r.checkedOut ? "SIM" : "NAO",
-        r.hasNet ? "DISPONIVEL" : "NET INDISPONIVEL",
-        r.netCurrency || "",
-        r.exchangeRate !== null ? r.exchangeRate.toFixed(6).replace(".", ",") : "",
-        r.hasNet && r.netLocal !== null ? r.netLocal.toFixed(2).replace(".", ",") : "—",
-        r.hasNet && r.netBrl !== null ? r.netBrl.toFixed(2).replace(".", ",") : "—",
-        r.hasNet && r.markupLocal !== null ? r.markupLocal.toFixed(2).replace(".", ",") : "—",
-        r.hasNet && r.markupBrl !== null ? r.markupBrl.toFixed(2).replace(".", ",") : "—",
-        r.totalLocal !== null ? r.totalLocal.toFixed(2).replace(".", ",") : "—",
-        r.totalBrl !== null ? r.totalBrl.toFixed(2).replace(".", ",") : "—",
-        r.hasNet && r.markupPercent !== null ? r.markupPercent.toFixed(2).replace(".", ",") + "%" : "—",
-        r.baseComissaoBrl !== null ? r.baseComissaoBrl.toFixed(2).replace(".", ",") : "—",
-        r.comissaoBrl.toFixed(2).replace(".", ","),
-        r.xrsBreakdown?.onlineDueBrl != null ? r.xrsBreakdown.onlineDueBrl.toFixed(2).replace(".", ",") : "",
-        r.xrsBreakdown?.counterDueBrl != null ? r.xrsBreakdown.counterDueBrl.toFixed(2).replace(".", ",") : "",
-        r.optionalTotalBrl ? r.optionalTotalBrl.toFixed(2).replace(".", ",") : "0,00",
-        r.cieloPaidBrl.toFixed(2).replace(".", ","),
-        r.xrsSource || "",
-      ];
-      lines.push(rowCells.map(csvCell).join(";"));
-    }
-
-    if (totals) {
-      const totalLine = [
-        "TOTAIS FILTRADOS",
-        `${totals.count} reservas`,
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        `${totals.checkedOutCount} CO`,
-        `${totals.withNetCount} com NET / ${totals.unavailableNetCount} indisponiveis`,
-        "BRL",
-        "",
-        "",
-        totals.totalNetBrl.toFixed(2).replace(".", ","),
-        "",
-        totals.totalMarkupBrl.toFixed(2).replace(".", ","),
-        "",
-        totals.totalAmountBrl.toFixed(2).replace(".", ","),
-        totals.weightedMarkupPercent !== null ? totals.weightedMarkupPercent.toFixed(2).replace(".", ",") + "%" : "—",
-        totals.totalBaseComissaoBrl.toFixed(2).replace(".", ","),
-        totals.totalComissaoBrl.toFixed(2).replace(".", ","),
-        totals.totalOnlineXrsBrl.toFixed(2).replace(".", ","),
-        totals.totalCounterXrsBrl.toFixed(2).replace(".", ","),
-        "",
-        totals.totalCieloPaidBrl.toFixed(2).replace(".", ","),
-        "",
-      ];
-      lines.push(totalLine.map(csvCell).join(";"));
-    }
-
-    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `comissoes-xrs-net_${toISODate(new Date())}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const params = buildFilterParams();
+    params.set("export", "csv");
+    window.location.href = `/api/admin/comissoes-xrs?${params.toString()}`;
   };
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const showingFrom = pagination.totalItems === 0 ? 0 : (pagination.page - 1) * pagination.pageSize + 1;
+  const showingTo = Math.min(pagination.totalItems, pagination.page * pagination.pageSize);
 
   return (
     <div className="space-y-6 text-gray-100">
@@ -497,26 +445,37 @@ export default function PainelComissoesXrsPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => runBackfill("pending", true)}
+            onClick={() => runBackfill("pending", false)}
             disabled={backfilling}
             className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
+            title="Lê todas as reservas pendentes direto do XML salvo em LogXRS (rápido, sem chamar XRS externo)"
           >
-            {backfilling ? "Sincronizando..." : `Carregar pendentes (${backfillCounts?.pending ?? "..."})`}
+            {backfilling ? "Sincronizando..." : `1. Carregar pendentes (${backfillCounts?.pending ?? "..."})`}
           </button>
           <button
-            onClick={() => runBackfill("all", true)}
+            onClick={() => runBackfill("missing_xrs", true)}
             disabled={backfilling}
             className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-600 disabled:opacity-50 text-gray-200 text-xs font-semibold transition cursor-pointer"
-            title="Reprocessa todas as reservas históricas (LogXRS + fallback XRS search.searchbyid) e sincroniza status de Check-out (CO)"
+            title="Consulta no XRS (search.searchbyid) apenas reservas que ainda estão sem xrsBasePrice e atualiza Check-out (CO)"
           >
-            Reprocessar todas + Sincronizar Check-out
+            2. Buscar faltantes no XRS + Check-out
           </button>
+          {backfilling && (
+            <button
+              onClick={() => {
+                stopBackfillRef.current = true;
+              }}
+              className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition cursor-pointer"
+            >
+              Parar
+            </button>
+          )}
           <button
             onClick={exportCsv}
-            disabled={loading || rows.length === 0}
+            disabled={loading || pagination.totalItems === 0}
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer"
           >
-            Exportar CSV ({rows.length})
+            Exportar CSV ({totals?.count ?? pagination.totalItems})
           </button>
         </div>
       </div>
@@ -551,7 +510,6 @@ export default function PainelComissoesXrsPage() {
 
       {/* Barra de Filtros */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-4">
-        {/* Linha 1: Datas + Estação + Status + NET + Busca */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Filtrar data por</label>
@@ -672,7 +630,7 @@ export default function PainelComissoesXrsPage() {
           </div>
         </div>
 
-        {/* Linha 2: Filtro Pagamento (Cartão+PIX / Cartão / PIX / Balcão) e Check-out do carro */}
+        {/* Pagamento e Check-out do carro */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-2 border-t border-gray-800">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-gray-400 mr-1">Pagamento:</span>
@@ -760,7 +718,15 @@ export default function PainelComissoesXrsPage() {
       )}
 
       {error && (
-        <div className="bg-red-950/50 border border-red-700 text-red-200 px-4 py-3 rounded-xl text-sm">{error}</div>
+        <div className="bg-red-950/50 border border-red-700 text-red-200 px-4 py-3 rounded-xl text-sm flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            onClick={fetchReport}
+            className="px-3 py-1 rounded bg-red-700 hover:bg-red-600 text-white text-xs font-semibold cursor-pointer"
+          >
+            Tentar novamente
+          </button>
+        </div>
       )}
 
       {/* Tabela principal */}
@@ -958,10 +924,10 @@ export default function PainelComissoesXrsPage() {
                               </strong>{" "}
                               · Cielo: <strong className="text-white">{fmtBrl(r.cieloPaidBrl)}</strong>
                             </div>
-                            {r.xrsBreakdown && (r.xrsBreakdown.onlineDueBrl !== null || r.xrsBreakdown.counterDueBrl !== null) && (
+                            {(r.onlineDueBrl !== null || r.counterDueBrl !== null) && (
                               <div className="text-gray-400">
-                                BA Online: {fmtBrl(r.xrsBreakdown.onlineDueBrl)} · Balcão:{" "}
-                                {fmtBrl(r.xrsBreakdown.counterDueBrl)}
+                                BA Online: {fmtBrl(r.onlineDueBrl)} · Balcão:{" "}
+                                {fmtBrl(r.counterDueBrl)}
                               </div>
                             )}
                             {r.optionalTotalBrl > 0 && (
@@ -985,7 +951,7 @@ export default function PainelComissoesXrsPage() {
                           <td colSpan={9} className="p-4">
                             {!r.xrsBreakdown ? (
                               <div className="text-gray-400 text-xs">
-                                Nenhum XML do XRS foi carregado para esta reserva ainda. Clique em &quot;Carregar pendentes&quot; ou &quot;Reprocessar todas&quot;.
+                                Nenhum XML do XRS foi carregado para esta reserva ainda. Clique em &quot;1. Carregar pendentes&quot; ou &quot;2. Buscar faltantes no XRS&quot;.
                               </div>
                             ) : (
                               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1209,12 +1175,12 @@ export default function PainelComissoesXrsPage() {
               )}
             </tbody>
 
-            {/* Rodapé totalizador em BRL respeitando rigorosamente os filtros */}
-            {totals && rows.length > 0 && (
+            {/* Rodapé totalizador em BRL respeitando rigorosamente todas as reservas filtradas */}
+            {totals && pagination.totalItems > 0 && (
               <tfoot>
                 <tr className="bg-gray-950 border-t-2 border-gray-700 text-xs font-bold text-white">
                   <td className="py-3 px-3">
-                    TOTAIS ({totals.count} reservas filtradas)
+                    TOTAIS FILTRADOS ({totals.count} reservas)
                   </td>
                   <td className="py-3 px-3 text-[11px] font-normal text-gray-300">
                     {totals.withNetCount} com NET · {totals.unavailableNetCount} indisponíveis · {totals.checkedOutCount} CO
@@ -1245,6 +1211,37 @@ export default function PainelComissoesXrsPage() {
             )}
           </table>
         </div>
+
+        {/* Barra de Paginação */}
+        {pagination.totalItems > 0 && (
+          <div className="bg-gray-950/70 border-t border-gray-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-gray-300">
+            <div>
+              Mostrando <strong className="text-white">{showingFrom}</strong>–
+              <strong className="text-white">{showingTo}</strong> de{" "}
+              <strong className="text-white">{pagination.totalItems}</strong> reservas filtradas
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={pagination.page <= 1 || loading}
+                className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 disabled:opacity-40 border border-gray-700 text-xs text-white cursor-pointer"
+              >
+                ← Anterior
+              </button>
+              <span className="text-gray-400">
+                Página <strong className="text-white">{pagination.page}</strong> de{" "}
+                <strong className="text-white">{pagination.totalPages}</strong>
+              </span>
+              <button
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                disabled={pagination.page >= pagination.totalPages || loading}
+                className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 disabled:opacity-40 border border-gray-700 text-xs text-white cursor-pointer"
+              >
+                Próxima →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
