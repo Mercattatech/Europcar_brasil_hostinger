@@ -1,4 +1,5 @@
 import { parseStringPromise } from 'xml2js';
+import { isExtraChargeLine, isSnowChainsCharge, type SplitLine } from '@/lib/europcar/paymentSplit';
 
 export type XrsNetSource = 'BOOK_XRS' | 'LOG_XRS' | 'XRS_SEARCHBYID' | 'NOT_FOUND';
 
@@ -484,5 +485,242 @@ export function toPrismaXrsNetData(extracted: ExtractedXrsNetResult) {
     totalAmount: extracted.totalAmount,
     totalAmountBrl: extracted.totalAmountBrl,
     xrsQuoteBreakdown: extracted.breakdown as any,
+  };
+}
+
+export type AuditMarkupStatus =
+  | 'POA_NO_MARKUP'
+  | 'NET_UNAVAILABLE'
+  | 'MATCH'
+  | 'DIVERGENT'
+  | 'NO_ADMIN_RECORD';
+
+export interface RealMarkupAuditParams {
+  isPoa: boolean;
+  tipoPagamento: 'CREDIT_CARD' | 'PIX' | 'BALCAO' | 'PIX_PENDING';
+  status: string;
+  commissionRate: number;
+  totalXrsBrl: number | null;
+  onlineDueBrl: number | null;
+  counterDueBrl: number | null;
+  cieloPaidBrl: number;
+  noMarkupItemsBrl?: number;
+  adminMarkupPercent?: number | null;
+  couponDiscountBrl?: number;
+}
+
+export interface RealMarkupAuditResult {
+  hasNet: boolean;
+  originalXrsBrl: number | null;
+  markupBaseBrl: number | null;
+  noMarkupItemsBrl: number;
+  clientTotalBrl: number | null;
+  markupRealBrl: number | null;
+  markupBeforeCouponBrl: number | null;
+  markupRealPercent: number | null;
+  markupBeforeCouponPercent: number | null;
+  adminMarkupPercent: number | null;
+  expectedMarkupBrl: number | null;
+  diffPercentPoints: number | null;
+  auditStatus: AuditMarkupStatus;
+  baseComissaoBrl: number | null;
+  comissaoBrl: number;
+}
+
+/**
+ * Soma em BRL os itens das chargeLines do XRS que NÃO recebem markup comercial (0% margem):
+ * - Extras opcionais (cadeira de bebê, GPS, condutor adicional, proteções extras)
+ * - Snow Chains obrigatórias no balcão (00700 / SNOW-IT / WINT) + IVA proporcional no balcão
+ */
+export function computeNoMarkupItemsBrlFromChargeLines(
+  chargeLines: XrsChargeLineBreakdown[] | null | undefined,
+  isZeroExcess = false
+): number {
+  if (!Array.isArray(chargeLines) || chargeLines.length === 0) return 0;
+
+  let extrasBrl = 0;
+  let snowPreVatBrl = 0;
+  let counterVatPct = 0;
+  let counterVatTotalBrl = 0;
+  let counterNonVatBaseBrl = 0;
+  let counterSnowCount = 0;
+  let counterBaseNonVatCount = 0;
+
+  for (const cl of chargeLines) {
+    const lineForSplit: SplitLine = {
+      chrgTy: String(cl.chrgTy || ''),
+      auxK: String(cl.auxK || '').toUpperCase(),
+      originalDesc: String(cl.chrgTyDesc || ''),
+      label: String(cl.chrgTyDesc || ''),
+      mapped: false,
+      side: cl.payerSide === 'online' ? 'online' : 'counter',
+      priceBRL: Number(cl.priceInBookingCurrency) || 0,
+      priceLocal: Number(cl.price) || 0,
+    };
+
+    const brl = Number(cl.priceInBookingCurrency) || 0;
+    if (cl.payerSide === 'counter' && lineForSplit.chrgTy === '00028') {
+      const pct = Number(cl.chrgPct || 0);
+      if (pct > 0 && pct <= 100) counterVatPct = pct;
+      counterVatTotalBrl += brl;
+      continue;
+    }
+
+    const isExtra = isExtraChargeLine(lineForSplit, isZeroExcess);
+    if (isExtra) {
+      extrasBrl += brl;
+      continue;
+    }
+
+    if (cl.payerSide === 'counter') {
+      counterBaseNonVatCount += 1;
+      counterNonVatBaseBrl += brl;
+      if (isSnowChainsCharge(lineForSplit)) {
+        counterSnowCount += 1;
+        snowPreVatBrl += brl;
+      }
+    }
+  }
+
+  let snowTotalBrl = 0;
+  if (snowPreVatBrl > 0) {
+    if (counterBaseNonVatCount === counterSnowCount) {
+      snowTotalBrl = snowPreVatBrl + counterVatTotalBrl;
+    } else if (counterVatPct > 0) {
+      snowTotalBrl = Math.min(snowPreVatBrl + counterVatTotalBrl, snowPreVatBrl * (1 + counterVatPct / 100));
+    } else if (counterNonVatBaseBrl > 0) {
+      snowTotalBrl = snowPreVatBrl + counterVatTotalBrl * (snowPreVatBrl / counterNonVatBaseBrl);
+    } else {
+      snowTotalBrl = snowPreVatBrl;
+    }
+  }
+
+  return round2(Math.max(0, extrasBrl + snowTotalBrl));
+}
+
+/**
+ * Calcula e comprova o Markup Real Aplicado comparando o NET oficial do XRS (totalRateEstimate)
+ * com o valor efetivamente cobrado do cliente (Cielo + Balcão) e o % configurado no /painel/margem.
+ */
+export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarkupAuditResult {
+  const {
+    isPoa,
+    tipoPagamento,
+    status,
+    commissionRate,
+    totalXrsBrl,
+    onlineDueBrl,
+    counterDueBrl,
+    cieloPaidBrl,
+    noMarkupItemsBrl = 0,
+    adminMarkupPercent = null,
+    couponDiscountBrl = 0,
+  } = params;
+
+  const cleanCielo = round2(Math.max(0, Number(cieloPaidBrl) || 0));
+  const cleanCounter = counterDueBrl !== null && Number.isFinite(counterDueBrl) ? round2(Math.max(0, counterDueBrl)) : null;
+  const cleanOnline = onlineDueBrl !== null && Number.isFinite(onlineDueBrl) ? round2(Math.max(0, onlineDueBrl)) : null;
+
+  if (isPoa) {
+    const original = totalXrsBrl !== null && totalXrsBrl > 0
+      ? round2(totalXrsBrl)
+      : (cleanCielo > 0 ? cleanCielo : null);
+    return {
+      hasNet: original !== null && original > 0,
+      originalXrsBrl: original,
+      markupBaseBrl: 0,
+      noMarkupItemsBrl: 0,
+      clientTotalBrl: original ?? cleanCielo,
+      markupRealBrl: 0,
+      markupBeforeCouponBrl: 0,
+      markupRealPercent: 0,
+      markupBeforeCouponPercent: 0,
+      adminMarkupPercent: 0,
+      expectedMarkupBrl: 0,
+      diffPercentPoints: 0,
+      auditStatus: 'POA_NO_MARKUP',
+      baseComissaoBrl: 0,
+      comissaoBrl: 0,
+    };
+  }
+
+  const originalXrsBrl = totalXrsBrl !== null && totalXrsBrl > 0 ? round2(totalXrsBrl) : null;
+  if (originalXrsBrl === null) {
+    const fallbackClient = cleanCielo > 0 ? round2(cleanCielo + (cleanCounter ?? 0)) : null;
+    return {
+      hasNet: false,
+      originalXrsBrl: null,
+      markupBaseBrl: null,
+      noMarkupItemsBrl: 0,
+      clientTotalBrl: fallbackClient,
+      markupRealBrl: null,
+      markupBeforeCouponBrl: null,
+      markupRealPercent: null,
+      markupBeforeCouponPercent: null,
+      adminMarkupPercent: adminMarkupPercent !== null && adminMarkupPercent !== undefined && Number.isFinite(Number(adminMarkupPercent))
+        ? round2(Number(adminMarkupPercent))
+        : null,
+      expectedMarkupBrl: null,
+      diffPercentPoints: null,
+      auditStatus: 'NET_UNAVAILABLE',
+      baseComissaoBrl: null,
+      comissaoBrl: 0,
+    };
+  }
+
+  const cleanNoMarkup = round2(Math.min(originalXrsBrl, Math.max(0, Number(noMarkupItemsBrl) || 0)));
+  const markupBaseBrl = round2(Math.max(0, originalXrsBrl - cleanNoMarkup));
+  const counterBrl = cleanCounter ?? 0;
+  const clientTotalBrl = cleanCielo > 0 ? round2(cleanCielo + counterBrl) : originalXrsBrl;
+
+  let markupRealBrl = 0;
+  if (cleanCielo > 0) {
+    if (cleanOnline !== null) {
+      markupRealBrl = round2(cleanCielo - cleanOnline);
+    } else {
+      markupRealBrl = round2(clientTotalBrl - originalXrsBrl);
+    }
+  }
+
+  const cleanCoupon = round2(Math.max(0, Number(couponDiscountBrl) || 0));
+  const markupBeforeCouponBrl = round2(markupRealBrl + cleanCoupon);
+
+  const markupRealPercent = markupBaseBrl > 0 ? round2((markupRealBrl / markupBaseBrl) * 100) : null;
+  const markupBeforeCouponPercent = markupBaseBrl > 0 ? round2((markupBeforeCouponBrl / markupBaseBrl) * 100) : null;
+
+  const adminPct =
+    adminMarkupPercent !== null && adminMarkupPercent !== undefined && Number.isFinite(Number(adminMarkupPercent))
+      ? round2(Number(adminMarkupPercent))
+      : null;
+
+  const expectedMarkupBrl = adminPct !== null ? round2(markupBaseBrl * (adminPct / 100)) : null;
+  const diffPercentPoints =
+    adminPct !== null && markupBeforeCouponPercent !== null ? round2(markupBeforeCouponPercent - adminPct) : null;
+
+  let auditStatus: AuditMarkupStatus = 'NO_ADMIN_RECORD';
+  if (adminPct !== null && diffPercentPoints !== null) {
+    auditStatus = Math.abs(diffPercentPoints) <= 0.6 ? 'MATCH' : 'DIVERGENT';
+  }
+
+  const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && status !== 'CANCELLED';
+  const baseComissaoBrl = Math.max(0, round2(markupRealBrl));
+  const comissaoBrl = geraComissao ? round2(baseComissaoBrl * (commissionRate / 100)) : 0;
+
+  return {
+    hasNet: true,
+    originalXrsBrl,
+    markupBaseBrl,
+    noMarkupItemsBrl: cleanNoMarkup,
+    clientTotalBrl,
+    markupRealBrl,
+    markupBeforeCouponBrl,
+    markupRealPercent,
+    markupBeforeCouponPercent,
+    adminMarkupPercent: adminPct,
+    expectedMarkupBrl,
+    diffPercentPoints,
+    auditStatus,
+    baseComissaoBrl,
+    comissaoBrl,
   };
 }

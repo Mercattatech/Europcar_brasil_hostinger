@@ -6,6 +6,7 @@ type PaymentFilter = "ALL" | "ONLINE" | "CREDIT_CARD" | "PIX" | "BALCAO" | "PIX_
 type CheckoutFilter = "ALL" | "CHECKED_OUT" | "NOT_CHECKED_OUT";
 type DateField = "createdAt" | "pickupDate";
 type NetStatusFilter = "ALL" | "AVAILABLE" | "UNAVAILABLE";
+type AuditFilter = "ALL" | "ETO" | "POA" | "MATCH" | "DIVERGENT";
 
 interface ChargeLine {
   chrgTy: string;
@@ -84,25 +85,35 @@ interface ReservationRow {
   returnStation: string | null;
   contractID: string | null;
   tarifa: string | null;
+  isPoa: boolean;
   carCategory: string | null;
   couponCode: string | null;
+  couponDiscountBrl: number;
   customerName: string;
   customerEmail: string;
   tipoPagamento: string;
   geraComissao: boolean;
   cieloPaidBrl: number;
   hasNet: boolean;
-  netLocal: number | null;
+  originalXrsBrl: number | null;
+  originalXrsLocal: number | null;
   netCurrency: string | null;
-  netBrl: number | null;
-  markupLocal: number | null;
-  markupBrl: number | null;
-  totalLocal: number | null;
-  totalBrl: number | null;
   exchangeRate: number | null;
-  markupPercent: number | null;
+  markupBaseBrl: number | null;
+  noMarkupItemsBrl: number;
+  clientTotalBrl: number | null;
+  markupRealBrl: number | null;
+  markupBeforeCouponBrl: number | null;
+  markupRealPercent: number | null;
+  markupBeforeCouponPercent: number | null;
+  adminMarkupPercent: number | null;
+  expectedMarkupBrl: number | null;
+  diffPercentPoints: number | null;
+  auditStatus: "POA_NO_MARKUP" | "NET_UNAVAILABLE" | "MATCH" | "DIVERGENT" | "NO_ADMIN_RECORD";
   baseComissaoBrl: number | null;
   comissaoBrl: number;
+  xrsBasePriceLocal: number | null;
+  xrsBasePriceBrl: number | null;
   optionalTotalBrl: number;
   onlineDueBrl: number | null;
   counterDueBrl: number | null;
@@ -134,6 +145,14 @@ const CHECKOUT_OPTIONS: { key: CheckoutFilter; label: string }[] = [
   { key: "ALL", label: "Todos (Check-out)" },
   { key: "CHECKED_OUT", label: "Check-out feito (CO)" },
   { key: "NOT_CHECKED_OUT", label: "Ainda não retirou" },
+];
+
+const AUDIT_OPTIONS: { key: AuditFilter; label: string }[] = [
+  { key: "ALL", label: "Todas tarifas" },
+  { key: "ETO", label: "Somente ETO (c/ markup)" },
+  { key: "POA", label: "Somente POA (0% markup)" },
+  { key: "MATCH", label: "✓ % Bate c/ Admin" },
+  { key: "DIVERGENT", label: "⚠ % Diverge do Admin" },
 ];
 
 function fmtBrl(v: number | null | undefined): string {
@@ -185,6 +204,7 @@ export default function PainelComissoesXrsPage() {
   const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("NOT_CANCELLED");
   const [netStatusFilter, setNetStatusFilter] = useState<NetStatusFilter>("ALL");
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>("ALL");
   const [searchText, setSearchText] = useState<string>("");
 
   // Paginação
@@ -222,9 +242,21 @@ export default function PainelComissoesXrsPage() {
     if (checkoutFilter !== "ALL") params.set("checkout", checkoutFilter);
     if (statusFilter) params.set("status", statusFilter);
     if (netStatusFilter !== "ALL") params.set("netStatus", netStatusFilter);
+    if (auditFilter !== "ALL") params.set("audit", auditFilter);
     if (searchText.trim()) params.set("q", searchText.trim());
     return params;
-  }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, searchText]);
+  }, [
+    dateField,
+    startDate,
+    endDate,
+    stationFilter,
+    paymentFilter,
+    checkoutFilter,
+    statusFilter,
+    netStatusFilter,
+    auditFilter,
+    searchText,
+  ]);
 
   const fetchBackfillStatus = useCallback(async () => {
     try {
@@ -270,10 +302,9 @@ export default function PainelComissoesXrsPage() {
     }
   }, [buildFilterParams, page, pageSize]);
 
-  // Resetar para página 1 quando qualquer filtro muda
   useEffect(() => {
     setPage(1);
-  }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, searchText]);
+  }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, auditFilter, searchText]);
 
   useEffect(() => {
     fetchReport();
@@ -318,7 +349,6 @@ export default function PainelComissoesXrsPage() {
         let d: any = null;
         let lastErr = "";
 
-        // Auto-retry até 3x para erros transitórios 502/504/rede
         for (let attempt = 1; attempt <= 3; attempt++) {
           if (stopBackfillRef.current) break;
           try {
@@ -430,16 +460,17 @@ export default function PainelComissoesXrsPage() {
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold text-white">Comissões XRS — Tarifa NET Oficial</h1>
+            <h1 className="text-2xl font-bold text-white">Comissões XRS — Auditoria NET &amp; Markup Real</h1>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
-              xrsBasePrice + Snapshot Imutável
+              Valor Original XRS × Base c/ Markup × Cobrado Cielo
             </span>
           </div>
-          <p className="text-sm text-gray-400 mt-1 max-w-3xl">
-            Net = <code className="text-emerald-300">xrsBasePrice</code> · Total ={" "}
-            <code className="text-blue-300">totalRateEstimate</code> · Markup ={" "}
-            <code className="text-amber-300">totalRateEstimate − xrsBasePrice</code> · Opcionais (
-            <code className="text-gray-300">type=&quot;O&quot;</code>) exibidos à parte sem alterar Net/Total · Câmbio congelado na reserva.
+          <p className="text-sm text-gray-400 mt-1 max-w-4xl">
+            <strong className="text-gray-200">Valor Original (NET XRS)</strong> ={" "}
+            <code className="text-blue-300">totalRateEstimateInBookingCurrency</code> ·{" "}
+            <strong className="text-gray-200">Base onde o Markup Aplicou</strong> = Valor Original menos extras/itens 0% margem ·{" "}
+            <strong className="text-gray-200">Markup Real</strong> = <code className="text-emerald-300">Cielo − BA Online XRS</code> (POA sempre R$ 0,00) ·{" "}
+            Comprovação lado a lado do <code className="text-amber-300">% Real × % Setado Admin</code>.
           </p>
         </div>
 
@@ -456,7 +487,7 @@ export default function PainelComissoesXrsPage() {
             onClick={() => runBackfill("missing_xrs", true)}
             disabled={backfilling}
             className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-600 disabled:opacity-50 text-gray-200 text-xs font-semibold transition cursor-pointer"
-            title="Consulta no XRS (search.searchbyid) apenas reservas que ainda estão sem xrsBasePrice e atualiza Check-out (CO)"
+            title="Consulta no XRS (search.searchbyid) apenas reservas sem XML salvo e atualiza Check-out (CO)"
           >
             2. Buscar faltantes no XRS + Check-out
           </button>
@@ -490,13 +521,13 @@ export default function PainelComissoesXrsPage() {
             {backfillCounts && (
               <>
                 <span className="text-emerald-400">
-                  Com NET (xrsBasePrice): <strong>{backfillCounts.withNet}</strong>
+                  XMLs XRS salvos: <strong>{backfillCounts.withNet}</strong>
                 </span>
                 <span className="text-amber-300">
                   Pendentes de leitura: <strong>{backfillCounts.pending}</strong>
                 </span>
                 <span className="text-gray-400">
-                  Net indisponível: <strong>{backfillCounts.netUnavailable}</strong>
+                  Sem xrsBasePrice: <strong>{backfillCounts.netUnavailable}</strong>
                 </span>
                 <span className="text-purple-300">
                   Check-out feito (CO): <strong>{backfillCounts.checkedOutCount}</strong>
@@ -584,14 +615,14 @@ export default function PainelComissoesXrsPage() {
           </div>
 
           <div>
-            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Tarifa NET</label>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Disponibilidade NET</label>
             <select
               value={netStatusFilter}
               onChange={(e) => setNetStatusFilter(e.target.value as NetStatusFilter)}
               className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
             >
               <option value="ALL">Todas</option>
-              <option value="AVAILABLE">Com xrsBasePrice</option>
+              <option value="AVAILABLE">Com NET XRS</option>
               <option value="UNAVAILABLE">Net indisponível</option>
             </select>
           </div>
@@ -630,37 +661,59 @@ export default function PainelComissoesXrsPage() {
           </div>
         </div>
 
-        {/* Pagamento e Check-out do carro */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-2 border-t border-gray-800">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-gray-400 mr-1">Pagamento:</span>
-            {PAYMENT_OPTIONS.map((opt) => {
-              const active = paymentFilter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  onClick={() => setPaymentFilter(opt.key)}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                    active ? opt.activeCls : opt.cls
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+        {/* Pagamento, Check-out do carro e Auditoria */}
+        <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-800">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-gray-400 mr-1">Pagamento:</span>
+              {PAYMENT_OPTIONS.map((opt) => {
+                const active = paymentFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    onClick={() => setPaymentFilter(opt.key)}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                      active ? opt.activeCls : opt.cls
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-gray-400 mr-1">Check-out do carro:</span>
+              {CHECKOUT_OPTIONS.map((opt) => {
+                const active = checkoutFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    onClick={() => setCheckoutFilter(opt.key)}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? "bg-purple-700 border-purple-400 text-white"
+                        : "bg-gray-800/60 border-gray-700 text-gray-300 hover:bg-gray-800"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-gray-400 mr-1">Check-out do carro:</span>
-            {CHECKOUT_OPTIONS.map((opt) => {
-              const active = checkoutFilter === opt.key;
+            <span className="text-[11px] text-gray-400 mr-1">Auditoria de Tarifa &amp; %:</span>
+            {AUDIT_OPTIONS.map((opt) => {
+              const active = auditFilter === opt.key;
               return (
                 <button
                   key={opt.key}
-                  onClick={() => setCheckoutFilter(opt.key)}
+                  onClick={() => setAuditFilter(opt.key)}
                   className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
                     active
-                      ? "bg-purple-700 border-purple-400 text-white"
+                      ? "bg-indigo-700 border-indigo-400 text-white"
                       : "bg-gray-800/60 border-gray-700 text-gray-300 hover:bg-gray-800"
                   }`}
                 >
@@ -676,42 +729,42 @@ export default function PainelComissoesXrsPage() {
       {totals && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Net Total (BRL filtrado)</div>
-            <div className="text-xl font-bold text-white mt-1">{fmtBrl(totals.totalNetBrl)}</div>
+            <div className="text-xs text-gray-400">Valor Original XRS (NET Real)</div>
+            <div className="text-xl font-bold text-white mt-1">{fmtBrl(totals.totalOriginalXrsBrl)}</div>
             <div className="text-[11px] text-gray-400 mt-1">
               {totals.withNetCount} com NET · {totals.unavailableNetCount} indisponíveis
             </div>
           </div>
 
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Markup Total (BRL filtrado)</div>
-            <div className="text-xl font-bold text-emerald-400 mt-1">{fmtBrl(totals.totalMarkupBrl)}</div>
+            <div className="text-xs text-gray-400">Base onde Markup Aplicou (ETO)</div>
+            <div className="text-xl font-bold text-blue-300 mt-1">{fmtBrl(totals.totalMarkupBaseBrl)}</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              {totals.etoCount} ETO · {totals.poaCount} POA (0% markup)
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Total Cobrado Cliente (c/ Markup)</div>
+            <div className="text-xl font-bold text-white mt-1">{fmtBrl(totals.totalClientBrl)}</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              Cielo: {fmtBrl(totals.totalCieloPaidBrl)} · Balcão: {fmtBrl(totals.totalCounterXrsBrl)}
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Markup Real Aplicado (Caixa)</div>
+            <div className="text-xl font-bold text-emerald-400 mt-1">{fmtBrl(totals.totalMarkupRealBrl)}</div>
             <div className="text-[11px] text-emerald-300 mt-1">
-              % markup sobre net: <strong>{fmtPct(totals.weightedMarkupPercent)}</strong>
+              % médio: <strong>{fmtPct(totals.weightedMarkupPercent)}</strong> · ✓ {totals.matchCount} · ⚠ {totals.divergentCount}
             </div>
           </div>
 
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Total XRS (BRL filtrado)</div>
-            <div className="text-xl font-bold text-blue-300 mt-1">{fmtBrl(totals.totalAmountBrl)}</div>
-            <div className="text-[11px] text-gray-400 mt-1">
-              Online XRS: {fmtBrl(totals.totalOnlineXrsBrl)} · Balcão: {fmtBrl(totals.totalCounterXrsBrl)}
-            </div>
-          </div>
-
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Base Comissão / Comissão ({rate}%)</div>
+            <div className="text-xs text-gray-400">Comissão ({rate}%) / Check-outs</div>
             <div className="text-xl font-bold text-amber-300 mt-1">{fmtBrl(totals.totalComissaoBrl)}</div>
-            <div className="text-[11px] text-gray-400 mt-1">
-              Base: {fmtBrl(totals.totalBaseComissaoBrl)}
-            </div>
-          </div>
-
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Reservas Filtradas</div>
-            <div className="text-xl font-bold text-white mt-1">{totals.count}</div>
             <div className="text-[11px] text-purple-300 mt-1">
-              Check-out feito (CO): <strong>{totals.checkedOutCount}</strong> · Cielo: {fmtBrl(totals.totalCieloPaidBrl)}
+              Base: {fmtBrl(totals.totalBaseComissaoBrl)} · CO: <strong>{totals.checkedOutCount}/{totals.count}</strong>
             </div>
           </div>
         </div>
@@ -737,11 +790,11 @@ export default function PainelComissoesXrsPage() {
               <tr className="bg-gray-950 border-b border-gray-800 text-gray-400 uppercase tracking-wider text-[11px]">
                 <th className="py-3 px-3">Reserva / Datas / Estação</th>
                 <th className="py-3 px-3">Cliente / Pgto / Check-out</th>
-                <th className="py-3 px-3 text-right">Net (xrsBasePrice)</th>
-                <th className="py-3 px-3 text-right">Markup (Total − Net)</th>
-                <th className="py-3 px-3 text-right">Total XRS</th>
-                <th className="py-3 px-3 text-right">% Markup</th>
-                <th className="py-3 px-3 text-right">Base Comissão</th>
+                <th className="py-3 px-3 text-right">Valor Original (NET XRS)</th>
+                <th className="py-3 px-3 text-right">Base onde Markup Aplicou</th>
+                <th className="py-3 px-3 text-right">Valor c/ Markup (Cliente)</th>
+                <th className="py-3 px-3 text-right">Markup Real Aplicado</th>
+                <th className="py-3 px-3 text-right">% Real × % Setado</th>
                 <th className="py-3 px-3 text-right">Comissão ({rate}%)</th>
                 <th className="py-3 px-3">Valores XRS Separados</th>
               </tr>
@@ -750,7 +803,7 @@ export default function PainelComissoesXrsPage() {
               {loading ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-gray-400">
-                    Carregando reservas e snapshots XRS...
+                    Carregando reservas e auditoria XRS...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
@@ -789,7 +842,13 @@ export default function PainelComissoesXrsPage() {
                               </span>
                             )}
                             {r.tarifa && (
-                              <span className="px-1.5 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-700/40 text-[10px]">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                  r.isPoa
+                                    ? "bg-amber-950/50 text-amber-300 border-amber-700/40"
+                                    : "bg-indigo-950/60 text-indigo-300 border-indigo-700/40"
+                                }`}
+                              >
                                 {r.tarifa}
                               </span>
                             )}
@@ -800,11 +859,11 @@ export default function PainelComissoesXrsPage() {
                         </td>
 
                         {/* Cliente / Pagamento / Check-out */}
-                        <td className="py-3 px-3 min-w-[190px]">
-                          <div className="font-medium text-white truncate max-w-[220px]" title={r.customerName}>
+                        <td className="py-3 px-3 min-w-[185px]">
+                          <div className="font-medium text-white truncate max-w-[210px]" title={r.customerName}>
                             {r.customerName}
                           </div>
-                          <div className="text-[11px] text-gray-400 truncate max-w-[220px]" title={r.customerEmail}>
+                          <div className="text-[11px] text-gray-400 truncate max-w-[210px]" title={r.customerEmail}>
                             {r.customerEmail || "—"}
                           </div>
                           <div className="flex flex-wrap gap-1 mt-1.5">
@@ -838,14 +897,21 @@ export default function PainelComissoesXrsPage() {
                           </div>
                         </td>
 
-                        {/* Net */}
+                        {/* Valor Original (NET XRS) */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           {r.hasNet ? (
                             <>
-                              <div className="font-semibold text-white">
-                                {fmtMoney(r.netLocal, r.netCurrency)}
-                              </div>
-                              <div className="text-[11px] text-emerald-300">{fmtBrl(r.netBrl)}</div>
+                              <div className="font-semibold text-white">{fmtBrl(r.originalXrsBrl)}</div>
+                              {r.originalXrsLocal !== null && r.netCurrency && r.netCurrency !== "BRL" && (
+                                <div className="text-[11px] text-gray-400">
+                                  {fmtMoney(r.originalXrsLocal, r.netCurrency)}
+                                </div>
+                              )}
+                              {!r.isPoa && (r.onlineDueBrl !== null || r.counterDueBrl !== null) && (
+                                <div className="text-[10px] text-gray-400 mt-0.5">
+                                  BA: {fmtBrl(r.onlineDueBrl)} · Balc: {fmtBrl(r.counterDueBrl ?? 0)}
+                                </div>
+                              )}
                             </>
                           ) : (
                             <div>
@@ -857,47 +923,124 @@ export default function PainelComissoesXrsPage() {
                           )}
                         </td>
 
-                        {/* Markup */}
+                        {/* Base onde o Markup Aplicou */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
-                          {r.hasNet ? (
-                            <>
-                              <div className="font-semibold text-emerald-300">
-                                {fmtMoney(r.markupLocal, r.netCurrency)}
+                          {r.isPoa ? (
+                            <div>
+                              <div className="text-gray-400 font-medium">R$ 0,00</div>
+                              <div className="text-[10px] text-amber-300/80">POA (sem markup)</div>
+                            </div>
+                          ) : r.hasNet && r.markupBaseBrl !== null ? (
+                            <div>
+                              <div className="font-semibold text-blue-300">{fmtBrl(r.markupBaseBrl)}</div>
+                              {r.noMarkupItemsBrl > 0 ? (
+                                <div className="text-[10px] text-amber-300 mt-0.5">
+                                  Excluiu {fmtBrl(r.noMarkupItemsBrl)} (0%)
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-gray-500 mt-0.5">100% do pacote</div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* Valor Cobrado com Markup (Cliente) */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.clientTotalBrl !== null ? (
+                            <div>
+                              <div className="font-semibold text-white">{fmtBrl(r.clientTotalBrl)}</div>
+                              {!r.isPoa && (
+                                <div className="text-[10px] text-gray-400 mt-0.5">
+                                  Cielo: {fmtBrl(r.cieloPaidBrl)}
+                                  {r.counterDueBrl ? ` + Balc: ${fmtBrl(r.counterDueBrl)}` : ""}
+                                </div>
+                              )}
+                              {r.couponCode && (
+                                <div className="text-[10px] text-teal-300 mt-0.5">
+                                  Cupom {r.couponCode} (−{fmtBrl(r.couponDiscountBrl)})
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* Markup Real Aplicado */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.isPoa ? (
+                            <div>
+                              <div className="font-medium text-gray-400">R$ 0,00</div>
+                              <div className="text-[10px] text-gray-500">Sem markup</div>
+                            </div>
+                          ) : r.hasNet && r.markupRealBrl !== null ? (
+                            <div>
+                              <div
+                                className={`font-bold ${
+                                  r.markupRealBrl > 0
+                                    ? "text-emerald-300"
+                                    : r.markupRealBrl < 0
+                                      ? "text-red-300"
+                                      : "text-gray-400"
+                                }`}
+                              >
+                                {fmtBrl(r.markupRealBrl)}
                               </div>
-                              <div className="text-[11px] text-emerald-400">{fmtBrl(r.markupBrl)}</div>
-                            </>
+                              {r.couponDiscountBrl > 0 && (
+                                <div className="text-[10px] text-gray-400 mt-0.5">
+                                  Pré-cupom: {fmtBrl(r.markupBeforeCouponBrl)}
+                                </div>
+                              )}
+                              {r.expectedMarkupBrl !== null && (
+                                <div className="text-[10px] text-gray-500 mt-0.5">
+                                  Esperado: {fmtBrl(r.expectedMarkupBrl)}
+                                </div>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-gray-500">—</span>
                           )}
                         </td>
 
-                        {/* Total XRS */}
+                        {/* % Real vs % Setado Admin */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
-                          {r.totalLocal !== null || r.totalBrl !== null ? (
-                            <>
-                              <div className="font-semibold text-blue-200">
-                                {fmtMoney(r.totalLocal, r.netCurrency)}
+                          {r.isPoa ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700 text-[10px]">
+                              POA 0%
+                            </span>
+                          ) : r.hasNet ? (
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-amber-300">
+                                Real: {fmtPct(r.markupRealPercent)}
                               </div>
-                              <div className="text-[11px] text-blue-300">{fmtBrl(r.totalBrl)}</div>
-                            </>
-                          ) : (
-                            <span className="text-gray-500">—</span>
-                          )}
-                        </td>
-
-                        {/* % Markup */}
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          {r.hasNet ? (
-                            <span className="font-semibold text-amber-300">{fmtPct(r.markupPercent)}</span>
-                          ) : (
-                            <span className="text-gray-500">—</span>
-                          )}
-                        </td>
-
-                        {/* Base de comissão */}
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          {r.baseComissaoBrl !== null ? (
-                            <span className="font-medium text-gray-200">{fmtBrl(r.baseComissaoBrl)}</span>
+                              {r.couponDiscountBrl > 0 && (
+                                <div className="text-[10px] text-teal-300">
+                                  Pré-cupom: {fmtPct(r.markupBeforeCouponPercent)}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-gray-300">
+                                Setado: {r.adminMarkupPercent !== null ? fmtPct(r.adminMarkupPercent) : "—"}
+                              </div>
+                              {r.auditStatus === "MATCH" && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                                  ✓ Bate ({r.diffPercentPoints! >= 0 ? "+" : ""}
+                                  {r.diffPercentPoints?.toFixed(2)} p.p.)
+                                </span>
+                              )}
+                              {r.auditStatus === "DIVERGENT" && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-semibold">
+                                  ⚠ Diverge ({r.diffPercentPoints! >= 0 ? "+" : ""}
+                                  {r.diffPercentPoints?.toFixed(2)} p.p.)
+                                </span>
+                              )}
+                              {r.auditStatus === "NO_ADMIN_RECORD" && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 border border-gray-700 text-[10px]">
+                                  Sem % salvo
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-gray-500">—</span>
                           )}
@@ -905,34 +1048,34 @@ export default function PainelComissoesXrsPage() {
 
                         {/* Comissão */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
-                          {r.geraComissao && r.hasNet ? (
-                            <span className="font-bold text-amber-300">{fmtBrl(r.comissaoBrl)}</span>
+                          {r.isPoa ? (
+                            <span className="text-gray-500">R$ 0,00</span>
+                          ) : r.geraComissao && r.hasNet ? (
+                            <div>
+                              <div className="font-bold text-amber-300">{fmtBrl(r.comissaoBrl)}</div>
+                              <div className="text-[10px] text-gray-400">
+                                Base: {fmtBrl(r.baseComissaoBrl)}
+                              </div>
+                            </div>
                           ) : (
-                            <span className="text-gray-500" title={r.geraComissao ? "Net indisponível" : "Sem comissão"}>
-                              {r.geraComissao ? "—" : "R$ 0,00"}
-                            </span>
+                            <span className="text-gray-500">{r.geraComissao ? "—" : "R$ 0,00"}</span>
                           )}
                         </td>
 
                         {/* Valores XRS Separados */}
-                        <td className="py-3 px-3 min-w-[230px]">
+                        <td className="py-3 px-3 min-w-[220px]">
                           <div className="space-y-1 text-[11px] text-gray-300">
                             <div>
                               Câmbio:{" "}
                               <strong className="text-white">
                                 {r.exchangeRate !== null ? r.exchangeRate.toFixed(4) : "—"}
                               </strong>{" "}
-                              · Cielo: <strong className="text-white">{fmtBrl(r.cieloPaidBrl)}</strong>
+                              · Opc. O:{" "}
+                              <strong className="text-amber-300">{fmtBrl(r.optionalTotalBrl)}</strong>
                             </div>
-                            {(r.onlineDueBrl !== null || r.counterDueBrl !== null) && (
-                              <div className="text-gray-400">
-                                BA Online: {fmtBrl(r.onlineDueBrl)} · Balcão:{" "}
-                                {fmtBrl(r.counterDueBrl)}
-                              </div>
-                            )}
-                            {r.optionalTotalBrl > 0 && (
-                              <div className="text-amber-300">
-                                Opcionais type=&quot;O&quot; (fora do net): {fmtBrl(r.optionalTotalBrl)}
+                            {r.xrsBasePriceBrl !== null && (
+                              <div className="text-[10px] text-gray-400">
+                                xrsBasePrice (diária XRS): {fmtMoney(r.xrsBasePriceLocal, r.netCurrency)} ({fmtBrl(r.xrsBasePriceBrl)})
                               </div>
                             )}
                             <button
@@ -967,8 +1110,8 @@ export default function PainelComissoesXrsPage() {
                                   </div>
                                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                                     <div className="bg-gray-950 rounded p-2">
-                                      <div className="text-gray-400">xrsBasePrice</div>
-                                      <div className="font-bold text-emerald-300">
+                                      <div className="text-gray-400">xrsBasePrice (bruto)</div>
+                                      <div className="font-bold text-gray-200">
                                         {r.xrsBreakdown.quoteRaw?.xrsBasePrice || "— (ausente)"}
                                       </div>
                                     </div>
@@ -1006,7 +1149,6 @@ export default function PainelComissoesXrsPage() {
                                     </div>
                                   </div>
 
-                                  {/* PayerList */}
                                   <div>
                                     <h4 className="font-semibold text-gray-300 text-[11px] mb-1.5">
                                       2. Divisão &lt;payerList&gt; (Online BA × Balcão Condutor)
@@ -1183,28 +1325,35 @@ export default function PainelComissoesXrsPage() {
                     TOTAIS FILTRADOS ({totals.count} reservas)
                   </td>
                   <td className="py-3 px-3 text-[11px] font-normal text-gray-300">
-                    {totals.withNetCount} com NET · {totals.unavailableNetCount} indisponíveis · {totals.checkedOutCount} CO
+                    {totals.etoCount} ETO · {totals.poaCount} POA · {totals.checkedOutCount} CO
                   </td>
-                  <td className="py-3 px-3 text-right text-emerald-300 whitespace-nowrap">
-                    {fmtBrl(totals.totalNetBrl)}
-                  </td>
-                  <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
-                    {fmtBrl(totals.totalMarkupBrl)}
+                  <td className="py-3 px-3 text-right text-white whitespace-nowrap">
+                    {fmtBrl(totals.totalOriginalXrsBrl)}
                   </td>
                   <td className="py-3 px-3 text-right text-blue-300 whitespace-nowrap">
-                    {fmtBrl(totals.totalAmountBrl)}
+                    {fmtBrl(totals.totalMarkupBaseBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-white whitespace-nowrap">
+                    {fmtBrl(totals.totalClientBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                    {fmtBrl(totals.totalMarkupRealBrl)}
                   </td>
                   <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
-                    {fmtPct(totals.weightedMarkupPercent)}
-                  </td>
-                  <td className="py-3 px-3 text-right text-gray-200 whitespace-nowrap">
-                    {fmtBrl(totals.totalBaseComissaoBrl)}
+                    <div>{fmtPct(totals.weightedMarkupPercent)}</div>
+                    <div className="text-[10px] font-normal text-gray-400">
+                      ✓ {totals.matchCount} · ⚠ {totals.divergentCount}
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
-                    {fmtBrl(totals.totalComissaoBrl)}
+                    <div>{fmtBrl(totals.totalComissaoBrl)}</div>
+                    <div className="text-[10px] font-normal text-gray-400">
+                      Base: {fmtBrl(totals.totalBaseComissaoBrl)}
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-[11px] font-normal text-gray-300">
-                    Cielo total: <strong className="text-white">{fmtBrl(totals.totalCieloPaidBrl)}</strong>
+                    Cielo: <strong className="text-white">{fmtBrl(totals.totalCieloPaidBrl)}</strong> · Balcão:{" "}
+                    <strong className="text-white">{fmtBrl(totals.totalCounterXrsBrl)}</strong>
                   </td>
                 </tr>
               </tfoot>

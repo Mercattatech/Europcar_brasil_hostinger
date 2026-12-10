@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
-import { computeDisplayMetricsFromDb, round2, type XrsQuoteBreakdown } from '@/lib/commissions/xrsNetExtractor';
+import {
+  computeDisplayMetricsFromDb,
+  computeNoMarkupItemsBrlFromChargeLines,
+  computeRealMarkupAudit,
+  round2,
+  type XrsQuoteBreakdown,
+} from '@/lib/commissions/xrsNetExtractor';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,6 +59,12 @@ function toBrtDateString(d: Date): string {
   return brt.toISOString().slice(0, 10);
 }
 
+function numOrNull(v: any): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function csvCell(v: string | number | null | undefined): string {
   if (v === null || v === undefined) return '';
   const s = String(v).replace(/"/g, '""');
@@ -88,10 +100,20 @@ interface ProjectedRow {
   tariffType: string | null;
   carCategory: string | null;
   couponCode: string | null;
+  couponDiscountBrl: any;
+  adminMarkupPercent: any;
+  splitNetTotalBrl: any;
+  splitOnlineNetBrl: any;
+  splitCounterNetBrl: any;
+  carTotalRateBrl: any;
+  carTotalRateLocal: any;
+  carCurrency: string | null;
+  carExchangeRate: any;
   xrsSource: string | null;
   onlineDueBrl: any;
   counterDueBrl: any;
   quoteRaw: any;
+  chargeLines: any;
   optionalInsurances: any;
 }
 
@@ -153,10 +175,29 @@ async function fetchProjectedRows(): Promise<ProjectedRow[]> {
           cd#>>'{booking,car,name}'
         ) AS "carCategory",
         cd#>>'{couponData,code}' AS "couponCode",
+        COALESCE(
+          NULLIF(cd#>>'{paymentSplit,coupon,discountBRL}', '')::double precision,
+          NULLIF(cd#>>'{couponData,discountBRL}', '')::double precision
+        ) AS "couponDiscountBrl",
+        COALESCE(
+          NULLIF(cd#>>'{paymentSplit,onlineMarkupPercent}', '')::double precision,
+          NULLIF(cd#>>'{pricingSnapshot,markupPercent}', '')::double precision
+        ) AS "adminMarkupPercent",
+        COALESCE(
+          NULLIF(cd#>>'{paymentSplit,totalRateEstimateBRL}', '')::double precision,
+          NULLIF(cd#>>'{paymentSplit,netTotalBRL}', '')::double precision
+        ) AS "splitNetTotalBrl",
+        NULLIF(cd#>>'{paymentSplit,online,netSubtotalBRL}', '')::double precision AS "splitOnlineNetBrl",
+        NULLIF(cd#>>'{paymentSplit,counter,netSubtotalBRL}', '')::double precision AS "splitCounterNetBrl",
+        NULLIF(cd#>>'{booking,car,totalRateEstimateInBookingCurrency}', '')::double precision AS "carTotalRateBrl",
+        NULLIF(cd#>>'{booking,car,totalRateEstimate}', '')::double precision AS "carTotalRateLocal",
+        cd#>>'{booking,car,currency}' AS "carCurrency",
+        NULLIF(cd#>>'{booking,car,exchangeRate}', '')::double precision AS "carExchangeRate",
         breakdown->>'source' AS "xrsSource",
-        (breakdown->>'onlineDueBrl')::double precision AS "onlineDueBrl",
-        (breakdown->>'counterDueBrl')::double precision AS "counterDueBrl",
+        NULLIF(breakdown->>'onlineDueBrl', '')::double precision AS "onlineDueBrl",
+        NULLIF(breakdown->>'counterDueBrl', '')::double precision AS "counterDueBrl",
         breakdown->'quoteRaw' AS "quoteRaw",
+        breakdown->'chargeLines' AS "chargeLines",
         breakdown->'optionalInsurances' AS "optionalInsurances"
       FROM base
       ORDER BY "createdAt" DESC
@@ -216,10 +257,20 @@ async function fetchProjectedRows(): Promise<ProjectedRow[]> {
         tariffType: booking?.tariffType ? String(booking.tariffType) : null,
         carCategory: booking?.car?.carCategoryCode || booking?.car?.carCategorySample || booking?.car?.name || null,
         couponCode: parsed?.couponData?.code ? String(parsed.couponData.code) : null,
+        couponDiscountBrl: parsed?.paymentSplit?.coupon?.discountBRL ?? parsed?.couponData?.discountBRL ?? null,
+        adminMarkupPercent: parsed?.paymentSplit?.onlineMarkupPercent ?? parsed?.pricingSnapshot?.markupPercent ?? null,
+        splitNetTotalBrl: parsed?.paymentSplit?.totalRateEstimateBRL ?? parsed?.paymentSplit?.netTotalBRL ?? null,
+        splitOnlineNetBrl: parsed?.paymentSplit?.online?.netSubtotalBRL ?? null,
+        splitCounterNetBrl: parsed?.paymentSplit?.counter?.netSubtotalBRL ?? null,
+        carTotalRateBrl: booking?.car?.totalRateEstimateInBookingCurrency ?? null,
+        carTotalRateLocal: booking?.car?.totalRateEstimate ?? null,
+        carCurrency: booking?.car?.currency ?? null,
+        carExchangeRate: booking?.car?.exchangeRate ?? null,
         xrsSource: bd?.source ?? null,
         onlineDueBrl: bd?.onlineDueBrl ?? null,
         counterDueBrl: bd?.counterDueBrl ?? null,
         quoteRaw: bd?.quoteRaw ?? null,
+        chargeLines: bd?.chargeLines ?? null,
         optionalInsurances: bd?.optionalInsurances ?? null,
       };
     });
@@ -243,17 +294,26 @@ export async function GET(request: Request) {
     const checkoutFilter = (searchParams.get('checkout') || 'ALL').trim().toUpperCase();
     const statusFilter = (searchParams.get('status') || 'NOT_CANCELLED').trim().toUpperCase();
     const netStatusFilter = (searchParams.get('netStatus') || 'ALL').trim().toUpperCase();
+    const auditFilter = (searchParams.get('audit') || 'ALL').trim().toUpperCase();
     const searchQ = (searchParams.get('q') || '').trim().toLowerCase();
     const isCsvExport = searchParams.get('export') === 'csv';
     const page = Math.max(1, Number(searchParams.get('page')) || 1);
     const pageSize = Math.min(100, Math.max(10, Number(searchParams.get('pageSize')) || 25));
 
-    const [rateCfg, projectedRows] = await Promise.all([
+    const [rateCfg, projectedRows, couponUsages] = await Promise.all([
       prisma.contentBlock.findUnique({ where: { key: 'COMMISSION_RATE' } }),
       fetchProjectedRows(),
+      prisma.couponUsage.findMany({
+        where: { resNumber: { not: null }, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+        select: { resNumber: true, discountAmount: true },
+      }).catch(() => []),
     ]);
 
     const rate = rateCfg?.value_ptBR ? parseFloat(rateCfg.value_ptBR) || 0 : 0;
+    const couponByRes = new Map<string, number>();
+    for (const u of couponUsages) {
+      if (u.resNumber) couponByRes.set(String(u.resNumber).trim(), Number(u.discountAmount || 0));
+    }
 
     const stationsSet = new Set<string>();
     const mappedRows = projectedRows.map((row) => {
@@ -271,6 +331,8 @@ export async function GET(request: Request) {
 
       const cid = String(row.contractID || '').trim();
       const tarifa = cid === '56935495' ? 'ETO_ZERO' : cid === '56935466' || row.tariffType === 'ETO' ? 'ETO' : cid ? 'POA' : null;
+      const isPoa = tarifa === 'POA' || tipoPagamento === 'BALCAO';
+      const isZeroExcess = tarifa === 'ETO_ZERO';
 
       const lightBreakdown = row.quoteRaw ? ({ quoteRaw: row.quoteRaw } as Partial<XrsQuoteBreakdown>) : null;
       const metrics = computeDisplayMetricsFromDb({
@@ -284,14 +346,43 @@ export async function GET(request: Request) {
       });
 
       const cieloPaidBrl = row.amountInCents ? round2(row.amountInCents / 100) : 0;
-      const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && row.status !== 'CANCELLED';
 
-      const baseComissaoBrl = metrics.hasNet && metrics.markupBrl !== null ? Math.max(0, round2(metrics.markupBrl)) : null;
-      const comissaoBrl = geraComissao && baseComissaoBrl !== null ? round2(baseComissaoBrl * (rate / 100)) : 0;
+      // Prioriza snapshot XRS oficial (totalAmountBrl / onlineDueBrl / counterDueBrl),
+      // com fallback para paymentSplit e booking.car quando ainda não houve backfill
+      const totalXrsBrl = metrics.totalBrl ?? numOrNull(row.splitNetTotalBrl) ?? numOrNull(row.carTotalRateBrl);
+      const originalXrsLocal = metrics.totalLocal ?? numOrNull(row.carTotalRateLocal);
+      const netCurrency = metrics.netCurrency ?? (row.carCurrency ? String(row.carCurrency).trim().toUpperCase() : null);
+      const exchangeRate = metrics.exchangeRate ?? numOrNull(row.carExchangeRate);
+
+      const onlineDueBrl = numOrNull(row.onlineDueBrl) ?? numOrNull(row.splitOnlineNetBrl);
+      const counterDueBrl = numOrNull(row.counterDueBrl) ?? numOrNull(row.splitCounterNetBrl);
+
+      const chargeLinesArr = Array.isArray(row.chargeLines) ? row.chargeLines : [];
+      const noMarkupItemsBrl = computeNoMarkupItemsBrlFromChargeLines(chargeLinesArr, isZeroExcess);
+
+      const adminMarkupPercent = isPoa ? 0 : numOrNull(row.adminMarkupPercent);
+      const couponCode = row.couponCode ? String(row.couponCode).toUpperCase() : null;
+      const couponFromUsage = row.resNumber ? couponByRes.get(String(row.resNumber).trim()) : undefined;
+      const couponDiscountBrl = round2(Math.max(0, couponFromUsage ?? (numOrNull(row.couponDiscountBrl) || 0)));
+
+      const audit = computeRealMarkupAudit({
+        isPoa,
+        tipoPagamento,
+        status: row.status,
+        commissionRate: rate,
+        totalXrsBrl,
+        onlineDueBrl,
+        counterDueBrl,
+        cieloPaidBrl,
+        noMarkupItemsBrl,
+        adminMarkupPercent,
+        couponDiscountBrl,
+      });
+
+      const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && row.status !== 'CANCELLED';
 
       const customerName = `${row.nome || ''} ${row.sobrenome || ''}`.trim() || '—';
       const customerEmail = row.email ? String(row.email) : '';
-      const couponCode = row.couponCode ? String(row.couponCode).toUpperCase() : null;
 
       const optArr = Array.isArray(row.optionalInsurances) ? row.optionalInsurances : [];
       const optionalTotalBrl = optArr.length
@@ -302,15 +393,6 @@ export async function GET(request: Request) {
             }, 0)
           )
         : 0;
-
-      const onlineDueBrl =
-        row.onlineDueBrl !== null && row.onlineDueBrl !== undefined && Number.isFinite(Number(row.onlineDueBrl))
-          ? round2(Number(row.onlineDueBrl))
-          : null;
-      const counterDueBrl =
-        row.counterDueBrl !== null && row.counterDueBrl !== undefined && Number.isFinite(Number(row.counterDueBrl))
-          ? round2(Number(row.counterDueBrl))
-          : null;
 
       return {
         id: row.id,
@@ -327,28 +409,40 @@ export async function GET(request: Request) {
         returnStation,
         contractID: cid || null,
         tarifa,
+        isPoa,
         carCategory: row.carCategory,
         couponCode,
+        couponDiscountBrl,
         customerName,
         customerEmail,
         tipoPagamento,
         geraComissao,
         cieloPaidBrl,
-        hasNet: metrics.hasNet,
-        netLocal: metrics.netLocal,
-        netCurrency: metrics.netCurrency,
-        netBrl: metrics.netBrl,
-        markupLocal: metrics.markupLocal,
-        markupBrl: metrics.markupBrl,
-        totalLocal: metrics.totalLocal,
-        totalBrl: metrics.totalBrl,
-        exchangeRate: metrics.exchangeRate,
-        markupPercent: metrics.markupPercent,
-        baseComissaoBrl,
-        comissaoBrl,
+        // Valores originais XRS e auditoria do Markup Real
+        hasNet: audit.hasNet,
+        originalXrsBrl: audit.originalXrsBrl,
+        originalXrsLocal: originalXrsLocal !== null ? round2(originalXrsLocal) : null,
+        netCurrency,
+        exchangeRate,
+        markupBaseBrl: audit.markupBaseBrl,
+        noMarkupItemsBrl: audit.noMarkupItemsBrl,
+        clientTotalBrl: audit.clientTotalBrl,
+        markupRealBrl: audit.markupRealBrl,
+        markupBeforeCouponBrl: audit.markupBeforeCouponBrl,
+        markupRealPercent: audit.markupRealPercent,
+        markupBeforeCouponPercent: audit.markupBeforeCouponPercent,
+        adminMarkupPercent: audit.adminMarkupPercent,
+        expectedMarkupBrl: audit.expectedMarkupBrl,
+        diffPercentPoints: audit.diffPercentPoints,
+        auditStatus: audit.auditStatus,
+        baseComissaoBrl: audit.baseComissaoBrl,
+        comissaoBrl: audit.comissaoBrl,
+        // Campos brutos informativos xrsBasePrice (mantidos apenas para transparência/detalhes XRS)
+        xrsBasePriceLocal: metrics.netLocal,
+        xrsBasePriceBrl: metrics.netBrl,
         optionalTotalBrl,
-        onlineDueBrl,
-        counterDueBrl,
+        onlineDueBrl: onlineDueBrl !== null ? round2(onlineDueBrl) : null,
+        counterDueBrl: counterDueBrl !== null ? round2(counterDueBrl) : null,
         xrsSource: row.xrsSource ?? null,
       };
     });
@@ -386,6 +480,11 @@ export async function GET(request: Request) {
       if (netStatusFilter === 'AVAILABLE' && !r.hasNet) return false;
       if (netStatusFilter === 'UNAVAILABLE' && r.hasNet) return false;
 
+      if (auditFilter === 'ETO' && r.isPoa) return false;
+      if (auditFilter === 'POA' && !r.isPoa) return false;
+      if (auditFilter === 'MATCH' && r.auditStatus !== 'MATCH') return false;
+      if (auditFilter === 'DIVERGENT' && r.auditStatus !== 'DIVERGENT') return false;
+
       if (searchQ) {
         const hay = [r.resNumber || '', r.merchantOrderId || '', r.customerName || '', r.customerEmail || '', r.pickupStation || '']
           .join(' ')
@@ -397,30 +496,47 @@ export async function GET(request: Request) {
     });
 
     // Totalizadores em BRL sobre TODAS as reservas filtradas
-    let totalNetBrl = 0;
-    let totalMarkupBrl = 0;
-    let totalAmountBrl = 0;
+    let totalOriginalXrsBrl = 0;
+    let totalMarkupBaseBrl = 0;
+    let totalClientBrl = 0;
+    let totalMarkupRealBrl = 0;
     let totalBaseComissaoBrl = 0;
     let totalComissaoBrl = 0;
     let totalOnlineXrsBrl = 0;
     let totalCounterXrsBrl = 0;
     let totalCieloPaidBrl = 0;
+    let totalCouponDiscountBrl = 0;
     let withNetCount = 0;
     let unavailableNetCount = 0;
     let checkedOutCount = 0;
+    let poaCount = 0;
+    let etoCount = 0;
+    let matchCount = 0;
+    let divergentCount = 0;
 
     for (const r of filtered) {
       if (r.hasNet) {
         withNetCount += 1;
-        totalNetBrl += r.netBrl || 0;
-        totalMarkupBrl += r.markupBrl || 0;
-        totalBaseComissaoBrl += r.baseComissaoBrl || 0;
+        totalOriginalXrsBrl += r.originalXrsBrl || 0;
+        if (!r.isPoa) {
+          totalMarkupBaseBrl += r.markupBaseBrl || 0;
+          totalMarkupRealBrl += r.markupRealBrl || 0;
+          totalBaseComissaoBrl += r.baseComissaoBrl || 0;
+        }
       } else {
         unavailableNetCount += 1;
       }
-      if (r.totalBrl !== null) totalAmountBrl += r.totalBrl;
+
+      if (r.isPoa) poaCount += 1;
+      else etoCount += 1;
+
+      if (r.auditStatus === 'MATCH') matchCount += 1;
+      if (r.auditStatus === 'DIVERGENT') divergentCount += 1;
+
+      if (r.clientTotalBrl !== null) totalClientBrl += r.clientTotalBrl;
       totalComissaoBrl += r.comissaoBrl || 0;
       totalCieloPaidBrl += r.cieloPaidBrl || 0;
+      totalCouponDiscountBrl += r.couponDiscountBrl || 0;
       if (r.onlineDueBrl != null) totalOnlineXrsBrl += r.onlineDueBrl;
       if (r.counterDueBrl != null) totalCounterXrsBrl += r.counterDueBrl;
       if (r.checkedOut) checkedOutCount += 1;
@@ -431,15 +547,21 @@ export async function GET(request: Request) {
       withNetCount,
       unavailableNetCount,
       checkedOutCount,
-      totalNetBrl: round2(totalNetBrl),
-      totalMarkupBrl: round2(totalMarkupBrl),
-      totalAmountBrl: round2(totalAmountBrl),
-      weightedMarkupPercent: totalNetBrl > 0 ? round2((totalMarkupBrl / totalNetBrl) * 100) : null,
+      poaCount,
+      etoCount,
+      matchCount,
+      divergentCount,
+      totalOriginalXrsBrl: round2(totalOriginalXrsBrl),
+      totalMarkupBaseBrl: round2(totalMarkupBaseBrl),
+      totalClientBrl: round2(totalClientBrl),
+      totalMarkupRealBrl: round2(totalMarkupRealBrl),
+      weightedMarkupPercent: totalMarkupBaseBrl > 0 ? round2((totalMarkupRealBrl / totalMarkupBaseBrl) * 100) : null,
       totalBaseComissaoBrl: round2(totalBaseComissaoBrl),
       totalComissaoBrl: round2(totalComissaoBrl),
       totalOnlineXrsBrl: round2(totalOnlineXrsBrl),
       totalCounterXrsBrl: round2(totalCounterXrsBrl),
       totalCieloPaidBrl: round2(totalCieloPaidBrl),
+      totalCouponDiscountBrl: round2(totalCouponDiscountBrl),
     };
 
     if (isCsvExport) {
@@ -459,22 +581,27 @@ export async function GET(request: Request) {
         'Status Sistema',
         'Status Operacional XRS',
         'Check-out Realizado (CO)',
-        'Disponibilidade NET',
         'Moeda Origem',
         'Cambio XRS',
-        'Net (Moeda Origem)',
-        'Net (BRL)',
-        'Markup (Moeda Origem)',
-        'Markup (BRL)',
-        'Total XRS (Moeda Origem)',
-        'Total XRS (BRL)',
-        '% Markup sobre Net',
+        'Valor Original XRS (Moeda Origem)',
+        'Valor Original XRS (BRL)',
+        'Itens 0% Margem (BRL)',
+        'Base onde Markup Aplicou (BRL)',
+        'Valor Cobrado Cliente c/ Markup (BRL)',
+        'Cobrado Cielo Online (BRL)',
+        'A Pagar Balcao XRS (BRL)',
+        'Online XRS PayerList (BRL)',
+        'Desconto Cupom (BRL)',
+        'Markup Real Aplicado (BRL)',
+        '% Markup Real Aplicado',
+        '% Markup Pre-Cupom',
+        '% Setado Admin',
+        'Diferenca p.p.',
+        'Auditoria Markup',
         'Base Comissao (BRL)',
         `Comissao (${rate}%) BRL`,
-        'Online XRS PayerList (BRL)',
-        'Balcao XRS PayerList (BRL)',
+        'xrsBasePrice Informativo (Moeda Origem)',
         'Opcionais Type O Fora do Net (BRL)',
-        'Valor Cobrado Cielo/Site (BRL)',
         'Origem Snapshot XRS',
       ];
 
@@ -497,22 +624,27 @@ export async function GET(request: Request) {
             r.status,
             r.operationalStatus,
             r.checkedOut ? 'SIM' : 'NAO',
-            r.hasNet ? 'DISPONIVEL' : 'NET INDISPONIVEL',
             r.netCurrency || '',
             r.exchangeRate !== null ? r.exchangeRate.toFixed(6).replace('.', ',') : '',
-            r.hasNet && r.netLocal !== null ? r.netLocal.toFixed(2).replace('.', ',') : '—',
-            r.hasNet && r.netBrl !== null ? r.netBrl.toFixed(2).replace('.', ',') : '—',
-            r.hasNet && r.markupLocal !== null ? r.markupLocal.toFixed(2).replace('.', ',') : '—',
-            r.hasNet && r.markupBrl !== null ? r.markupBrl.toFixed(2).replace('.', ',') : '—',
-            r.totalLocal !== null ? r.totalLocal.toFixed(2).replace('.', ',') : '—',
-            r.totalBrl !== null ? r.totalBrl.toFixed(2).replace('.', ',') : '—',
-            r.hasNet && r.markupPercent !== null ? r.markupPercent.toFixed(2).replace('.', ',') + '%' : '—',
+            r.originalXrsLocal !== null ? r.originalXrsLocal.toFixed(2).replace('.', ',') : '—',
+            r.originalXrsBrl !== null ? r.originalXrsBrl.toFixed(2).replace('.', ',') : '—',
+            r.noMarkupItemsBrl.toFixed(2).replace('.', ','),
+            r.markupBaseBrl !== null ? r.markupBaseBrl.toFixed(2).replace('.', ',') : '—',
+            r.clientTotalBrl !== null ? r.clientTotalBrl.toFixed(2).replace('.', ',') : '—',
+            r.cieloPaidBrl.toFixed(2).replace('.', ','),
+            r.counterDueBrl != null ? r.counterDueBrl.toFixed(2).replace('.', ',') : '0,00',
+            r.onlineDueBrl != null ? r.onlineDueBrl.toFixed(2).replace('.', ',') : '',
+            r.couponDiscountBrl.toFixed(2).replace('.', ','),
+            r.markupRealBrl !== null ? r.markupRealBrl.toFixed(2).replace('.', ',') : '—',
+            r.markupRealPercent !== null ? r.markupRealPercent.toFixed(2).replace('.', ',') + '%' : '—',
+            r.markupBeforeCouponPercent !== null ? r.markupBeforeCouponPercent.toFixed(2).replace('.', ',') + '%' : '—',
+            r.adminMarkupPercent !== null ? r.adminMarkupPercent.toFixed(2).replace('.', ',') + '%' : '—',
+            r.diffPercentPoints !== null ? r.diffPercentPoints.toFixed(2).replace('.', ',') : '',
+            r.auditStatus,
             r.baseComissaoBrl !== null ? r.baseComissaoBrl.toFixed(2).replace('.', ',') : '—',
             r.comissaoBrl.toFixed(2).replace('.', ','),
-            r.onlineDueBrl != null ? r.onlineDueBrl.toFixed(2).replace('.', ',') : '',
-            r.counterDueBrl != null ? r.counterDueBrl.toFixed(2).replace('.', ',') : '',
+            r.xrsBasePriceLocal !== null ? r.xrsBasePriceLocal.toFixed(2).replace('.', ',') : '—',
             r.optionalTotalBrl ? r.optionalTotalBrl.toFixed(2).replace('.', ',') : '0,00',
-            r.cieloPaidBrl.toFixed(2).replace('.', ','),
             r.xrsSource || '',
           ]
             .map(csvCell)
@@ -523,7 +655,7 @@ export async function GET(request: Request) {
       lines.push(
         [
           'TOTAIS FILTRADOS',
-          `${totals.count} reservas`,
+          `${totals.count} reservas (${totals.etoCount} ETO / ${totals.poaCount} POA)`,
           '',
           '',
           '',
@@ -537,22 +669,27 @@ export async function GET(request: Request) {
           '',
           '',
           `${totals.checkedOutCount} CO`,
-          `${totals.withNetCount} com NET / ${totals.unavailableNetCount} indisponiveis`,
           'BRL',
           '',
           '',
-          totals.totalNetBrl.toFixed(2).replace('.', ','),
+          totals.totalOriginalXrsBrl.toFixed(2).replace('.', ','),
           '',
-          totals.totalMarkupBrl.toFixed(2).replace('.', ','),
-          '',
-          totals.totalAmountBrl.toFixed(2).replace('.', ','),
+          totals.totalMarkupBaseBrl.toFixed(2).replace('.', ','),
+          totals.totalClientBrl.toFixed(2).replace('.', ','),
+          totals.totalCieloPaidBrl.toFixed(2).replace('.', ','),
+          totals.totalCounterXrsBrl.toFixed(2).replace('.', ','),
+          totals.totalOnlineXrsBrl.toFixed(2).replace('.', ','),
+          totals.totalCouponDiscountBrl.toFixed(2).replace('.', ','),
+          totals.totalMarkupRealBrl.toFixed(2).replace('.', ','),
           totals.weightedMarkupPercent !== null ? totals.weightedMarkupPercent.toFixed(2).replace('.', ',') + '%' : '—',
+          '',
+          '',
+          '',
+          `${totals.matchCount} batem / ${totals.divergentCount} divergem`,
           totals.totalBaseComissaoBrl.toFixed(2).replace('.', ','),
           totals.totalComissaoBrl.toFixed(2).replace('.', ','),
-          totals.totalOnlineXrsBrl.toFixed(2).replace('.', ','),
-          totals.totalCounterXrsBrl.toFixed(2).replace('.', ','),
           '',
-          totals.totalCieloPaidBrl.toFixed(2).replace('.', ','),
+          '',
           '',
         ]
           .map(csvCell)
@@ -563,7 +700,7 @@ export async function GET(request: Request) {
         status: 200,
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="comissoes-xrs-net_${toBrtDateString(new Date())}.csv"`,
+          'Content-Disposition': `attachment; filename="comissoes-xrs-auditoria_${toBrtDateString(new Date())}.csv"`,
         },
       });
     }

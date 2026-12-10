@@ -4,6 +4,8 @@ import {
   extractXrsNetFromXml,
   computeDisplayMetricsFromDb,
   toPrismaXrsNetData,
+  computeRealMarkupAudit,
+  computeNoMarkupItemsBrlFromChargeLines,
 } from '../src/lib/commissions/xrsNetExtractor.ts';
 
 const XML_1209163275 = `<?xml version="1.0" encoding="UTF-8"?>
@@ -177,4 +179,108 @@ test('Separa chargeList, payerList (online vs balcão), equipamentos e reserva e
   assert.equal(extracted.breakdown.mandatoryInsurances.length, 1);
   assert.equal(extracted.breakdown.equipments.length, 1);
   assert.equal(extracted.breakdown.chargeLines.length, 2);
+});
+
+test('Auditoria Markup Real — Reserva real 1209947446 (ETO_ZERO Genebra) calcula caixa real e comissão 7,5%', () => {
+  const audit = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'CREDIT_CARD',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 2607.74,
+    onlineDueBrl: 1983.22,
+    counterDueBrl: 624.52,
+    cieloPaidBrl: 2127.11,
+    noMarkupItemsBrl: 0,
+    adminMarkupPercent: 5.5,
+    couponDiscountBrl: 0,
+  });
+
+  assert.equal(audit.hasNet, true);
+  assert.equal(audit.originalXrsBrl, 2607.74);
+  assert.equal(audit.markupBaseBrl, 2607.74);
+  assert.equal(audit.clientTotalBrl, 2751.63);
+  assert.equal(audit.markupRealBrl, 143.89);
+  assert.equal(audit.markupRealPercent, 5.52);
+  assert.equal(audit.auditStatus, 'MATCH');
+  assert.equal(audit.baseComissaoBrl, 143.89);
+  assert.equal(audit.comissaoBrl, 10.79);
+});
+
+test('Auditoria Markup Real — Reserva POA/Balcão (1209950334) fica com markup R$ 0,00 e comissão R$ 0,00', () => {
+  const audit = computeRealMarkupAudit({
+    isPoa: true,
+    tipoPagamento: 'BALCAO',
+    status: 'CONFIRMED_NON_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 6195.26,
+    onlineDueBrl: null,
+    counterDueBrl: 6195.26,
+    cieloPaidBrl: 6195.26,
+    adminMarkupPercent: 0,
+  });
+
+  assert.equal(audit.hasNet, true);
+  assert.equal(audit.originalXrsBrl, 6195.26);
+  assert.equal(audit.markupBaseBrl, 0);
+  assert.equal(audit.markupRealBrl, 0);
+  assert.equal(audit.markupRealPercent, 0);
+  assert.equal(audit.auditStatus, 'POA_NO_MARKUP');
+  assert.equal(audit.comissaoBrl, 0);
+});
+
+test('Auditoria Markup Real — ETO com 25% setado + cupom 5%: % pré-cupom bate 25% e comissão incide sobre markup líquido pós-cupom', () => {
+  // NET XRS = 1000,00 (800 online + 200 balcao). Markup 25% = 250 -> online = 1050. Cupom 5% sobre 1050 = 52,50 -> Cielo cobrou 997,50.
+  const audit = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'PIX',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 1000.00,
+    onlineDueBrl: 800.00,
+    counterDueBrl: 200.00,
+    cieloPaidBrl: 997.50,
+    noMarkupItemsBrl: 0,
+    adminMarkupPercent: 25,
+    couponDiscountBrl: 52.50,
+  });
+
+  assert.equal(audit.markupRealBrl, 197.50);
+  assert.equal(audit.markupBeforeCouponBrl, 250.00);
+  assert.equal(audit.markupRealPercent, 19.75);
+  assert.equal(audit.markupBeforeCouponPercent, 25.00);
+  assert.equal(audit.auditStatus, 'MATCH');
+  assert.equal(audit.comissaoBrl, 14.81); // 197.50 * 7.5% = 14.8125 -> 14.81
+});
+
+test('Auditoria Markup Real — Exclui SNOW-IT (0% margem) da base onde o markup aplicou e comprova % exato', () => {
+  const noMarkupBrl = computeNoMarkupItemsBrlFromChargeLines([
+    { chrgTy: '00001', auxK: '', chrgTyDesc: 'BASIC RENTAL', chrgPct: null, price: 50.95, priceInBookingCurrency: 319.48, payerSide: 'online', businessAccount: '73675595', dvrName: null },
+    { chrgTy: '00024', auxK: '8', chrgTyDesc: 'AIRPORT SURCHARGE', chrgPct: 5, price: 2.55, priceInBookingCurrency: 15.99, payerSide: 'online', businessAccount: '73675595', dvrName: null },
+    { chrgTy: '00028', auxK: '73675595', chrgPct: 22, chrgTyDesc: 'VAT', price: 11.77, priceInBookingCurrency: 73.80, payerSide: 'online', businessAccount: '73675595', dvrName: null },
+    { chrgTy: '00700', auxK: 'SNOW-IT', chrgTyDesc: 'SNOW CHAINS ITALY', chrgPct: null, price: 24.00, priceInBookingCurrency: 150.49, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00028', auxK: '', chrgTyDesc: 'VAT', chrgPct: 22, price: 5.28, priceInBookingCurrency: 33.11, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+  ], false);
+
+  assert.equal(noMarkupBrl, 183.60);
+
+  // Total XRS = 592,87 | Base tributavel = 409,27 | 25% markup sobre 409,27 = 102,32 | Cielo = 511,59
+  const audit = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'CREDIT_CARD',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 592.87,
+    onlineDueBrl: 409.27,
+    counterDueBrl: 183.60,
+    cieloPaidBrl: 511.59,
+    noMarkupItemsBrl: noMarkupBrl,
+    adminMarkupPercent: 25,
+    couponDiscountBrl: 0,
+  });
+
+  assert.equal(audit.markupBaseBrl, 409.27);
+  assert.equal(audit.markupRealBrl, 102.32);
+  assert.equal(audit.markupRealPercent, 25.00);
+  assert.equal(audit.auditStatus, 'MATCH');
 });
