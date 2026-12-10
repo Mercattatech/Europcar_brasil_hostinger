@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/authOptions';
 import { checkAdmin } from '@/lib/checkAdmin';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
@@ -232,12 +233,14 @@ export async function POST(req: Request) {
           const updatedOpStatus = xrsResult.isOnRequest ? 'R' : 'CF';
           const updatedStatus = xrsResult.isOnRequest ? 'ON_REQUEST' : savedReservation.status;
 
+          await ensureXrsNetColumns().catch(() => {});
           savedReservation = await prisma.localReservation.update({
             where: { id: savedReservation.id },
             data: {
               resNumber: gwResNumber,
               operationalStatus: updatedOpStatus,
               status: updatedStatus,
+              ...(xrsResult.xrsNetData || {}),
             },
           });
         }

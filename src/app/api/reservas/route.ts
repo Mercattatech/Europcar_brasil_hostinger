@@ -11,6 +11,8 @@ import { getReservationErrorMessage } from '@/lib/cms/reservationErrors';
 import { escapeXml } from '@/lib/europcar/xmlEscape';
 import { registerFailedTransaction } from '@/lib/rejectionService';
 import { buildPricingSnapshot, readEtoMarkupPercent, isEtoContract, type PricingSnapshot } from '@/lib/commissions/pricingSnapshot';
+import { extractXrsNetFromReservationNode, toPrismaXrsNetData, type ExtractedXrsNetResult } from '@/lib/commissions/xrsNetExtractor';
+import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { resolveBookedPaymentSplit } from '@/lib/europcar/paymentSplitBooking';
 import type { PaymentSplit } from '@/lib/europcar/paymentSplit';
 import { getActor, validatePaymentLinkForSale, registerSellerSale } from '@/lib/sellers';
@@ -646,6 +648,7 @@ export async function POST(request: Request) {
       let xrsWarnings: any[] = [];
       // NET (API) + markup aplicado, gravado na reserva para o relatório de comissões
       let pricingSnapshot: PricingSnapshot | null = null;
+      let xrsNetExtracted: ExtractedXrsNetResult | null = null;
       // Regra on-line (ba) × balcão confirmada com o XML da reserva (só tarifas com paymentSplit — ETO)
       let paymentSplit: PaymentSplit | null = null;
       if (paymentApproved) {
@@ -867,6 +870,13 @@ export async function POST(request: Request) {
               console.warn(`[reservas] Falha ao registrar NET/markup de ${resNumber}:`, snapErr?.message);
             }
 
+            // Snapshot imutável XRS NET oficial (xrsBasePrice / totalRateEstimate / câmbio / breakdown completo)
+            try {
+              xrsNetExtracted = extractXrsNetFromReservationNode(bookResNode, 'BOOK_XRS');
+            } catch (xrsNetErr: any) {
+              console.warn(`[reservas] Falha ao extrair xrsNet de ${resNumber}:`, xrsNetErr?.message);
+            }
+
             // Para BALCÃO (POA): o valor total registrado deve ser exatamente
             // a tarifa confirmada pelo Greenway + opcionais selecionados
             if (paymentData.method === 'BALCAO') {
@@ -1082,6 +1092,7 @@ export async function POST(request: Request) {
       let finalResNumber = resNumber;
       let finalMerchantOrderId = merchantOrderId;
       try {
+        await ensureXrsNetColumns().catch(() => {});
         const localRes = await prisma.localReservation.create({
            data: {
               resNumber: resNumber,
@@ -1089,6 +1100,7 @@ export async function POST(request: Request) {
               amountInCents: paymentData.amountInCents || 0,
               status: paymentData.method === 'PIX' ? 'PENDING_PIX' : (isOnRequest ? 'ON_REQUEST' : (paymentData.method === 'BALCAO' ? 'CONFIRMED_NON_PREPAID' : 'CONFIRMED_PREPAID')),
               operationalStatus: xrsStatusCode || (isOnRequest ? 'R' : 'S'),
+              ...(xrsNetExtracted ? toPrismaXrsNetData(xrsNetExtracted) : {}),
               customerData: JSON.stringify({
                 ...safeCustomerData,      // sem creditCard, cvv, cardNumber
                 booking: bookingData,

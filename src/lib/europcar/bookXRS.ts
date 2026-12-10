@@ -3,6 +3,7 @@ import { buildReservationPaymentAttrs, buildCreateVoucherXml, CID_TO_BA } from '
 import { escapeXml } from '@/lib/europcar/xmlEscape';
 import { parsePayerList } from '@/lib/europcar/parsePayerList';
 import { buildPricingSnapshot, readEtoMarkupPercent, isEtoContract, type PricingSnapshot } from '@/lib/commissions/pricingSnapshot';
+import { extractXrsNetFromReservationNode, toPrismaXrsNetData } from '@/lib/commissions/xrsNetExtractor';
 import { resolveBookedPaymentSplit } from '@/lib/europcar/paymentSplitBooking';
 import { normalizeDriverDocument } from '@/lib/europcar/driverDocument';
 
@@ -194,6 +195,13 @@ export async function executeXRSBooking({ bookingData, customerData, paymentData
   }
 
   let pricingSnapshot: PricingSnapshot | null = null;
+  let xrsNetData: ReturnType<typeof toPrismaXrsNetData> | null = null;
+  try {
+    const extracted = extractXrsNetFromReservationNode(bookResNode, 'BOOK_XRS');
+    if (extracted) xrsNetData = toPrismaXrsNetData(extracted);
+  } catch (xrsNetErr: any) {
+    console.warn(`[xrsBook] Falha ao extrair xrsNet de ${resNumber}:`, xrsNetErr?.message);
+  }
   if (quoteNode) {
     const xrsTotalRateBRL = parseFloat(quoteNode.totalRateEstimateInBookingCurrency || quoteNode.totalRateEstimate || '0');
     const xrsTotalRateOrig = parseFloat(quoteNode.totalRateEstimate || '0');
@@ -387,5 +395,6 @@ export async function executeXRSBooking({ bookingData, customerData, paymentData
     } : undefined,
     warnings: xrsWarnings,
     pricingSnapshot,
+    xrsNetData,
   };
 }

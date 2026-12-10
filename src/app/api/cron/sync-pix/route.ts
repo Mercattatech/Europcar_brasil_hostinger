@@ -4,6 +4,7 @@ import { sendReservationConfirmationEmail } from '@/lib/email/sendReservationCon
 import { ensureGuestAccountAndWelcome } from '@/lib/guestAccount';
 import { acquirePixLock, releasePixLock } from '@/lib/pixLock';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
 import { dispatchReservationOutcome } from '@/lib/tracking/dispatcher';
 
@@ -90,6 +91,7 @@ export async function GET() {
                   let resNumber = reserva.merchantOrderId;
                   let isBookingOnRequest = false;
                   let xrsStatus = 'S';
+                  let xrsNetData: any = null;
                   try {
                      const xrsRes = await executeXRSBooking({
                          bookingData: parsedData.booking,
@@ -103,6 +105,7 @@ export async function GET() {
                         resNumber = xrsRes.resNumber;
                         isBookingOnRequest = !!xrsRes.isOnRequest;
                         xrsStatus = xrsRes.xrsStatusCode || (isBookingOnRequest ? 'R' : 'S');
+                        xrsNetData = xrsRes.xrsNetData || null;
                      }
                   } catch (e: any) {
                      console.error("SYNC-PIX: Error executing XRS Booking", e.message);
@@ -115,6 +118,7 @@ export async function GET() {
                      cieloPaymentStatus: Number(cieloJson.Payment.Status ?? 2),
                      isSandbox: cieloConfig.isSandbox === true,
                   };
+                  await ensureXrsNetColumns().catch(() => {});
                   await prisma.localReservation.update({
                      where: { id: reserva.id },
                      data: {
@@ -122,6 +126,7 @@ export async function GET() {
                         status: isBookingOnRequest ? 'ON_REQUEST' : 'CONFIRMED_PREPAID',
                         operationalStatus: xrsStatus,
                         customerData: JSON.stringify(updatedCustomerData),
+                        ...(xrsNetData || {}),
                      }
                   });
 

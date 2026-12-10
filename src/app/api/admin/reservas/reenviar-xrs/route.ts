@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/authOptions';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
 
 export const dynamic = 'force-dynamic';
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
     let europcarResNumber: string | null = null;
     let isOnRequest = false;
     let onRequestItems: any[] = [];
+    let xrsNetData: any = null;
 
     try {
       const result = await executeXRSBooking({
@@ -105,6 +107,7 @@ export async function POST(request: Request) {
       europcarResNumber = result.resNumber;
       isOnRequest = result.isOnRequest;
       onRequestItems = result.onRequestItems || [];
+      xrsNetData = result.xrsNetData || null;
     } catch (xrsErr: any) {
       console.error(`[reenviar-xrs] Erro ao chamar executeXRSBooking:`, xrsErr.message);
       return NextResponse.json({
@@ -137,12 +140,14 @@ export async function POST(request: Request) {
       };
     } catch (_) { /* mantém parsedData original */ }
 
+    await ensureXrsNetColumns().catch(() => {});
     await prisma.localReservation.update({
       where: { id: reservaLocal.id },
       data: {
         resNumber: europcarResNumber,
         status: newStatus,
         customerData: JSON.stringify(updatedCustomerData),
+        ...(xrsNetData || {}),
       },
     });
 

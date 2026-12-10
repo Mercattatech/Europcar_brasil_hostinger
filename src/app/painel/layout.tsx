@@ -21,6 +21,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel/vendedores", label: "Vendedores", icon: "🧑‍💼" },
       { href: "/painel/vendedores/vendas", label: "Vendas & Comissões Vendedores", icon: "🧾" },
       { href: "/painel/comissoes", label: "Comissões", icon: "💰" },
+      { href: "/painel/comissoes-xrs", label: "Comissões XRS (NET)", icon: "📊" },
       { href: "/painel/cupons", label: "Cupons & Parceiros", icon: "🎟️" },
       { href: "/painel/margem", label: "Margem ETO", icon: "💹" },
    ] },

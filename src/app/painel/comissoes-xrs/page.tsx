@@ -1,0 +1,1251 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+
+type PaymentFilter = "ALL" | "ONLINE" | "CREDIT_CARD" | "PIX" | "BALCAO" | "PIX_PENDING";
+type CheckoutFilter = "ALL" | "CHECKED_OUT" | "NOT_CHECKED_OUT";
+type DateField = "createdAt" | "pickupDate";
+type NetStatusFilter = "ALL" | "AVAILABLE" | "UNAVAILABLE";
+
+interface ChargeLine {
+  chrgTy: string;
+  auxK: string;
+  chrgTyDesc: string;
+  chrgPct: number | null;
+  price: number;
+  priceInBookingCurrency: number;
+  payerSide: "online" | "counter";
+  businessAccount: string | null;
+  dvrName: string | null;
+}
+
+interface PayerItem {
+  side: "online" | "counter";
+  businessAccount: string | null;
+  dvrName: string | null;
+  dueLocal: number;
+  dueBrl: number;
+}
+
+interface InsuranceItem {
+  code: string;
+  descr: string;
+  type: string;
+  dailyPrice: number | null;
+  dailyPriceBrl: number | null;
+  rentalPriceAI: number | null;
+  rentalPriceBrlAI: number | null;
+  excessLocal: number | null;
+  excessBrl: number | null;
+}
+
+interface EquipmentItem {
+  code: string;
+  descr: string;
+  qty: number;
+  type: string;
+  dailyPrice: number | null;
+  dailyPriceBrl: number | null;
+  rentalPriceAI: number | null;
+  rentalPriceBrlAI: number | null;
+}
+
+interface XrsBreakdown {
+  source: string;
+  capturedAt: string;
+  netAvailable: boolean;
+  reason?: string;
+  xrsStatusCode: string | null;
+  quoteRaw: Record<string, string | null>;
+  chargeLines: ChargeLine[];
+  payers: PayerItem[];
+  onlineDueLocal: number | null;
+  onlineDueBrl: number | null;
+  counterDueLocal: number | null;
+  counterDueBrl: number | null;
+  includedInsurances: InsuranceItem[];
+  mandatoryInsurances: InsuranceItem[];
+  optionalInsurances: InsuranceItem[];
+  equipments: EquipmentItem[];
+}
+
+interface ReservationRow {
+  id: string;
+  resNumber: string | null;
+  merchantOrderId: string;
+  status: string;
+  operationalStatus: string;
+  checkedOut: boolean;
+  createdAt: string;
+  createdAtIsoBrt: string;
+  pickupDate: string | null;
+  returnDate: string | null;
+  pickupStation: string | null;
+  returnStation: string | null;
+  contractID: string | null;
+  tarifa: string | null;
+  carCategory: string | null;
+  couponCode: string | null;
+  customerName: string;
+  customerEmail: string;
+  tipoPagamento: string;
+  geraComissao: boolean;
+  cieloPaidBrl: number;
+  hasNet: boolean;
+  netLocal: number | null;
+  netCurrency: string | null;
+  netBrl: number | null;
+  markupLocal: number | null;
+  markupBrl: number | null;
+  totalLocal: number | null;
+  totalBrl: number | null;
+  exchangeRate: number | null;
+  markupPercent: number | null;
+  baseComissaoBrl: number | null;
+  comissaoBrl: number;
+  optionalTotalBrl: number;
+  xrsSource: string | null;
+  xrsBreakdown: XrsBreakdown | null;
+}
+
+const OP_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
+  R: { label: "R - On Request", cls: "bg-yellow-500/15 text-yellow-300 border-yellow-500/30" },
+  S: { label: "S - Sold", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
+  CF: { label: "CF - Confirmed", cls: "bg-blue-500/15 text-blue-300 border-blue-500/30" },
+  CO: { label: "CO - Check-out feito", cls: "bg-purple-500/20 text-purple-300 border-purple-500/40" },
+  CC: { label: "CC - Cancelled", cls: "bg-red-500/15 text-red-300 border-red-500/30" },
+  CP: { label: "CP - Cancelled Prepaid", cls: "bg-orange-500/15 text-orange-300 border-orange-500/30" },
+  TD: { label: "TD - Turn Down", cls: "bg-gray-600/20 text-gray-300 border-gray-500/30" },
+  NS: { label: "NS - No Show", cls: "bg-gray-600/20 text-gray-400 border-gray-500/30" },
+};
+
+const PAYMENT_OPTIONS: { key: PaymentFilter; label: string; cls: string; activeCls: string }[] = [
+  { key: "ALL", label: "Todas", cls: "text-gray-300 border-gray-700 bg-gray-800/60", activeCls: "text-white border-white bg-gray-700" },
+  { key: "ONLINE", label: "Cartão + PIX", cls: "text-teal-300 border-teal-800 bg-teal-950/40", activeCls: "text-white border-teal-400 bg-teal-700" },
+  { key: "CREDIT_CARD", label: "Cartão Crédito", cls: "text-blue-300 border-blue-800 bg-blue-950/40", activeCls: "text-white border-blue-400 bg-blue-700" },
+  { key: "PIX", label: "PIX (Pago)", cls: "text-emerald-300 border-emerald-800 bg-emerald-950/40", activeCls: "text-white border-emerald-400 bg-emerald-700" },
+  { key: "BALCAO", label: "Balcão (POA)", cls: "text-amber-300 border-amber-800 bg-amber-950/40", activeCls: "text-white border-amber-400 bg-amber-700" },
+  { key: "PIX_PENDING", label: "PIX Pendente", cls: "text-orange-300 border-orange-800 bg-orange-950/40", activeCls: "text-white border-orange-400 bg-orange-700" },
+];
+
+const CHECKOUT_OPTIONS: { key: CheckoutFilter; label: string }[] = [
+  { key: "ALL", label: "Todos (Check-out)" },
+  { key: "CHECKED_OUT", label: "Check-out feito (CO)" },
+  { key: "NOT_CHECKED_OUT", label: "Ainda não retirou" },
+];
+
+function fmtBrl(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function fmtMoney(v: number | null | undefined, currency: string | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  const cur = (currency || "").toUpperCase();
+  const numStr = v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (!cur) return numStr;
+  if (cur === "BRL") return `R$ ${numStr}`;
+  return `${cur} ${numStr}`;
+}
+
+function fmtPct(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return `${v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+}
+
+function toISODate(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function formatDateBr(iso: string | null | undefined): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "—";
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function csvCell(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return "";
+  const s = String(v).replace(/"/g, '""');
+  return `"${s}"`;
+}
+
+export default function PainelComissoesXrsPage() {
+  const [rows, setRows] = useState<ReservationRow[]>([]);
+  const [stations, setStations] = useState<string[]>([]);
+  const [rate, setRate] = useState<number>(0);
+  const [totals, setTotals] = useState<any>(null);
+  const [totalRecordsInDb, setTotalRecordsInDb] = useState<number>(0);
+
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string>("");
+
+  // Filtros
+  const [dateField, setDateField] = useState<DateField>("createdAt");
+  const [startDate, setStartDate] = useState<string>("");
+  const [endDate, setEndDate] = useState<string>("");
+  const [stationFilter, setStationFilter] = useState<string>("ALL");
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("ALL");
+  const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("NOT_CANCELLED");
+  const [netStatusFilter, setNetStatusFilter] = useState<NetStatusFilter>("ALL");
+  const [searchText, setSearchText] = useState<string>("");
+
+  // Detalhes expansíveis XRS
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  // Backfill histórico
+  const [backfillCounts, setBackfillCounts] = useState<{
+    total: number;
+    withNet: number;
+    pending: number;
+    netUnavailable: number;
+    checkedOutCount: number;
+  } | null>(null);
+  const [backfilling, setBackfilling] = useState<boolean>(false);
+  const [backfillMsg, setBackfillMsg] = useState<string>("");
+
+  const fetchBackfillStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/comissoes-xrs/backfill");
+      if (res.ok) {
+        const d = await res.json();
+        setBackfillCounts(d);
+      }
+    } catch {
+      /* silencioso */
+    }
+  }, []);
+
+  const fetchReport = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams();
+      params.set("dateField", dateField);
+      if (startDate) params.set("startDate", startDate);
+      if (endDate) params.set("endDate", endDate);
+      if (stationFilter !== "ALL") params.set("station", stationFilter);
+      if (paymentFilter !== "ALL") params.set("payment", paymentFilter);
+      if (checkoutFilter !== "ALL") params.set("checkout", checkoutFilter);
+      if (statusFilter) params.set("status", statusFilter);
+      if (netStatusFilter !== "ALL") params.set("netStatus", netStatusFilter);
+      if (searchText.trim()) params.set("q", searchText.trim());
+
+      const res = await fetch(`/api/admin/comissoes-xrs?${params.toString()}`);
+      const d = await res.json();
+      if (!res.ok || d.error) {
+        setError(d.error || "Erro ao carregar relatório");
+      } else {
+        setRows(Array.isArray(d.reservations) ? d.reservations : []);
+        setStations(Array.isArray(d.stations) ? d.stations : []);
+        setRate(Number(d.rate || 0));
+        setTotals(d.totals || null);
+        setTotalRecordsInDb(Number(d.totalRecordsInDb || 0));
+      }
+    } catch {
+      setError("Erro de conexão com o servidor");
+    } finally {
+      setLoading(false);
+    }
+  }, [dateField, startDate, endDate, stationFilter, paymentFilter, checkoutFilter, statusFilter, netStatusFilter, searchText]);
+
+  useEffect(() => {
+    fetchReport();
+  }, [fetchReport]);
+
+  useEffect(() => {
+    fetchBackfillStatus();
+  }, [fetchBackfillStatus]);
+
+  const runBackfill = async (mode: "pending" | "all", useXrsFallback = true) => {
+    setBackfilling(true);
+    let processedTotal = 0;
+    let fromLog = 0;
+    let fromXrs = 0;
+    let unavail = 0;
+    let checkoutSynced = 0;
+    let offset = 0;
+
+    try {
+      for (let i = 0; i < 200; i++) {
+        setBackfillMsg(
+          `Processando histórico (${mode === "all" ? "todas as reservas" : "pendentes"})... ${processedTotal} analisadas | ${fromLog} LogXRS · ${fromXrs} XRS · ${unavail} indisponíveis · ${checkoutSynced} check-outs sincronizados`
+        );
+        const res = await fetch("/api/admin/comissoes-xrs/backfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode,
+            useXrsFallback,
+            batchSize: useXrsFallback ? 12 : 25,
+            offset,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok || d.error) {
+          setBackfillMsg(`Erro no backfill: ${d.error || res.status}`);
+          break;
+        }
+        processedTotal += d.processed || 0;
+        fromLog += d.filledFromLog || 0;
+        fromXrs += d.filledFromXrs || 0;
+        unavail += d.markedUnavailable || 0;
+        checkoutSynced += d.checkoutSynced || 0;
+        offset = d.nextOffset || 0;
+
+        if ((d.remaining || 0) <= 0 || (d.processed || 0) === 0) {
+          setBackfillMsg(
+            `Concluído: ${processedTotal} reservas processadas (${fromLog} via LogXRS, ${fromXrs} via XRS, ${unavail} net indisponível, ${checkoutSynced} status de check-out atualizados).`
+          );
+          break;
+        }
+      }
+    } catch {
+      setBackfillMsg("Erro de conexão durante o processamento histórico.");
+    } finally {
+      setBackfilling(false);
+      await Promise.all([fetchReport(), fetchBackfillStatus()]);
+    }
+  };
+
+  const applyDatePreset = (preset: "today" | "7d" | "30d" | "month" | "lastMonth" | "all") => {
+    const now = new Date();
+    if (preset === "all") {
+      setStartDate("");
+      setEndDate("");
+      return;
+    }
+    if (preset === "today") {
+      const iso = toISODate(now);
+      setStartDate(iso);
+      setEndDate(iso);
+      return;
+    }
+    if (preset === "7d") {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      setStartDate(toISODate(start));
+      setEndDate(toISODate(now));
+      return;
+    }
+    if (preset === "30d") {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      setStartDate(toISODate(start));
+      setEndDate(toISODate(now));
+      return;
+    }
+    if (preset === "month") {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setStartDate(toISODate(start));
+      setEndDate(toISODate(now));
+      return;
+    }
+    if (preset === "lastMonth") {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0);
+      setStartDate(toISODate(start));
+      setEndDate(toISODate(end));
+    }
+  };
+
+  const exportCsv = () => {
+    const headers = [
+      "Reserva",
+      "Pedido",
+      "Data Reserva (BRT)",
+      "Data Retirada",
+      "Data Devolucao",
+      "Estacao Retirada",
+      "Estacao Devolucao",
+      "Tarifa",
+      "Categoria",
+      "Cliente",
+      "Email",
+      "Pagamento",
+      "Status Sistema",
+      "Status Operacional XRS",
+      "Check-out Realizado (CO)",
+      "Disponibilidade NET",
+      "Moeda Origem",
+      "Cambio XRS",
+      "Net (Moeda Origem)",
+      "Net (BRL)",
+      "Markup (Moeda Origem)",
+      "Markup (BRL)",
+      "Total XRS (Moeda Origem)",
+      "Total XRS (BRL)",
+      "% Markup sobre Net",
+      "Base Comissao (BRL)",
+      `Comissao (${rate}%) BRL`,
+      "Online XRS PayerList (BRL)",
+      "Balcao XRS PayerList (BRL)",
+      "Opcionais Type O Fora do Net (BRL)",
+      "Valor Cobrado Cielo/Site (BRL)",
+      "Origem Snapshot XRS",
+    ];
+
+    const lines = [headers.map(csvCell).join(";")];
+    for (const r of rows) {
+      const rowCells = [
+        r.resNumber || "—",
+        r.merchantOrderId,
+        r.createdAtIsoBrt,
+        r.pickupDate || "",
+        r.returnDate || "",
+        r.pickupStation || "",
+        r.returnStation || "",
+        r.tarifa || "",
+        r.carCategory || "",
+        r.customerName,
+        r.customerEmail,
+        r.tipoPagamento,
+        r.status,
+        r.operationalStatus,
+        r.checkedOut ? "SIM" : "NAO",
+        r.hasNet ? "DISPONIVEL" : "NET INDISPONIVEL",
+        r.netCurrency || "",
+        r.exchangeRate !== null ? r.exchangeRate.toFixed(6).replace(".", ",") : "",
+        r.hasNet && r.netLocal !== null ? r.netLocal.toFixed(2).replace(".", ",") : "—",
+        r.hasNet && r.netBrl !== null ? r.netBrl.toFixed(2).replace(".", ",") : "—",
+        r.hasNet && r.markupLocal !== null ? r.markupLocal.toFixed(2).replace(".", ",") : "—",
+        r.hasNet && r.markupBrl !== null ? r.markupBrl.toFixed(2).replace(".", ",") : "—",
+        r.totalLocal !== null ? r.totalLocal.toFixed(2).replace(".", ",") : "—",
+        r.totalBrl !== null ? r.totalBrl.toFixed(2).replace(".", ",") : "—",
+        r.hasNet && r.markupPercent !== null ? r.markupPercent.toFixed(2).replace(".", ",") + "%" : "—",
+        r.baseComissaoBrl !== null ? r.baseComissaoBrl.toFixed(2).replace(".", ",") : "—",
+        r.comissaoBrl.toFixed(2).replace(".", ","),
+        r.xrsBreakdown?.onlineDueBrl != null ? r.xrsBreakdown.onlineDueBrl.toFixed(2).replace(".", ",") : "",
+        r.xrsBreakdown?.counterDueBrl != null ? r.xrsBreakdown.counterDueBrl.toFixed(2).replace(".", ",") : "",
+        r.optionalTotalBrl ? r.optionalTotalBrl.toFixed(2).replace(".", ",") : "0,00",
+        r.cieloPaidBrl.toFixed(2).replace(".", ","),
+        r.xrsSource || "",
+      ];
+      lines.push(rowCells.map(csvCell).join(";"));
+    }
+
+    if (totals) {
+      const totalLine = [
+        "TOTAIS FILTRADOS",
+        `${totals.count} reservas`,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        `${totals.checkedOutCount} CO`,
+        `${totals.withNetCount} com NET / ${totals.unavailableNetCount} indisponiveis`,
+        "BRL",
+        "",
+        "",
+        totals.totalNetBrl.toFixed(2).replace(".", ","),
+        "",
+        totals.totalMarkupBrl.toFixed(2).replace(".", ","),
+        "",
+        totals.totalAmountBrl.toFixed(2).replace(".", ","),
+        totals.weightedMarkupPercent !== null ? totals.weightedMarkupPercent.toFixed(2).replace(".", ",") + "%" : "—",
+        totals.totalBaseComissaoBrl.toFixed(2).replace(".", ","),
+        totals.totalComissaoBrl.toFixed(2).replace(".", ","),
+        totals.totalOnlineXrsBrl.toFixed(2).replace(".", ","),
+        totals.totalCounterXrsBrl.toFixed(2).replace(".", ","),
+        "",
+        totals.totalCieloPaidBrl.toFixed(2).replace(".", ","),
+        "",
+      ];
+      lines.push(totalLine.map(csvCell).join(";"));
+    }
+
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `comissoes-xrs-net_${toISODate(new Date())}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  return (
+    <div className="space-y-6 text-gray-100">
+      {/* Header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-bold text-white">Comissões XRS — Tarifa NET Oficial</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
+              xrsBasePrice + Snapshot Imutável
+            </span>
+          </div>
+          <p className="text-sm text-gray-400 mt-1 max-w-3xl">
+            Net = <code className="text-emerald-300">xrsBasePrice</code> · Total ={" "}
+            <code className="text-blue-300">totalRateEstimate</code> · Markup ={" "}
+            <code className="text-amber-300">totalRateEstimate − xrsBasePrice</code> · Opcionais (
+            <code className="text-gray-300">type=&quot;O&quot;</code>) exibidos à parte sem alterar Net/Total · Câmbio congelado na reserva.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => runBackfill("pending", true)}
+            disabled={backfilling}
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
+          >
+            {backfilling ? "Sincronizando..." : `Carregar pendentes (${backfillCounts?.pending ?? "..."})`}
+          </button>
+          <button
+            onClick={() => runBackfill("all", true)}
+            disabled={backfilling}
+            className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-600 disabled:opacity-50 text-gray-200 text-xs font-semibold transition cursor-pointer"
+            title="Reprocessa todas as reservas históricas (LogXRS + fallback XRS search.searchbyid) e sincroniza status de Check-out (CO)"
+          >
+            Reprocessar todas + Sincronizar Check-out
+          </button>
+          <button
+            onClick={exportCsv}
+            disabled={loading || rows.length === 0}
+            className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer"
+          >
+            Exportar CSV ({rows.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Progresso do Backfill + Resumo do Banco */}
+      {(backfillMsg || backfillCounts) && (
+        <div className="bg-gray-900/90 border border-gray-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-gray-300">
+            <span>
+              Base total: <strong className="text-white">{totalRecordsInDb}</strong> reservas
+            </span>
+            {backfillCounts && (
+              <>
+                <span className="text-emerald-400">
+                  Com NET (xrsBasePrice): <strong>{backfillCounts.withNet}</strong>
+                </span>
+                <span className="text-amber-300">
+                  Pendentes de leitura: <strong>{backfillCounts.pending}</strong>
+                </span>
+                <span className="text-gray-400">
+                  Net indisponível: <strong>{backfillCounts.netUnavailable}</strong>
+                </span>
+                <span className="text-purple-300">
+                  Check-out feito (CO): <strong>{backfillCounts.checkedOutCount}</strong>
+                </span>
+              </>
+            )}
+          </div>
+          {backfillMsg && <div className="text-emerald-300 font-medium">{backfillMsg}</div>}
+        </div>
+      )}
+
+      {/* Barra de Filtros */}
+      <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-4">
+        {/* Linha 1: Datas + Estação + Status + NET + Busca */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Filtrar data por</label>
+            <select
+              value={dateField}
+              onChange={(e) => setDateField(e.target.value as DateField)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            >
+              <option value="createdAt">Data da reserva</option>
+              <option value="pickupDate">Data de retirada (Check-out)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Data inicial</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Data final</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Estação retirada</label>
+            <select
+              value={stationFilter}
+              onChange={(e) => setStationFilter(e.target.value)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            >
+              <option value="ALL">Todas as estações</option>
+              {stations.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Status</label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            >
+              <option value="NOT_CANCELLED">Ativas (Sem canceladas)</option>
+              <option value="ALL">Todos os status</option>
+              <option value="CONFIRMED">Confirmadas (Site)</option>
+              <option value="ON_REQUEST">On Request</option>
+              <option value="PENDING_PIX">PIX Pendente</option>
+              <option value="CANCELLED">Canceladas</option>
+              <option value="CO">CO - Checked Out</option>
+              <option value="S">S - Sold</option>
+              <option value="CF">CF - Confirmed</option>
+              <option value="R">R - On Request</option>
+              <option value="CC">CC - Cancelled Client</option>
+              <option value="CP">CP - Cancelled Prepaid</option>
+              <option value="TD">TD - Turn Down</option>
+              <option value="NS">NS - No Show</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-gray-400 mb-1">Tarifa NET</label>
+            <select
+              value={netStatusFilter}
+              onChange={(e) => setNetStatusFilter(e.target.value as NetStatusFilter)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-2 text-xs text-white"
+            >
+              <option value="ALL">Todas</option>
+              <option value="AVAILABLE">Com xrsBasePrice</option>
+              <option value="UNAVAILABLE">Net indisponível</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Atalhos de data + Busca */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-gray-400 mr-1">Período rápido:</span>
+            {[
+              { id: "today", label: "Hoje" },
+              { id: "7d", label: "7 dias" },
+              { id: "30d", label: "30 dias" },
+              { id: "month", label: "Este mês" },
+              { id: "lastMonth", label: "Mês passado" },
+              { id: "all", label: "Todo histórico" },
+            ].map((p) => (
+              <button
+                key={p.id}
+                onClick={() => applyDatePreset(p.id as any)}
+                className="px-2.5 py-1 rounded-md bg-gray-800 hover:bg-gray-700 border border-gray-700 text-[11px] text-gray-200 cursor-pointer"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="w-full lg:w-72">
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Buscar reserva, cliente, email ou estação..."
+              className="w-full bg-gray-950 border border-gray-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-gray-500"
+            />
+          </div>
+        </div>
+
+        {/* Linha 2: Filtro Pagamento (Cartão+PIX / Cartão / PIX / Balcão) e Check-out do carro */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-2 border-t border-gray-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-gray-400 mr-1">Pagamento:</span>
+            {PAYMENT_OPTIONS.map((opt) => {
+              const active = paymentFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  onClick={() => setPaymentFilter(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    active ? opt.activeCls : opt.cls
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-gray-400 mr-1">Check-out do carro:</span>
+            {CHECKOUT_OPTIONS.map((opt) => {
+              const active = checkoutFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  onClick={() => setCheckoutFilter(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? "bg-purple-700 border-purple-400 text-white"
+                      : "bg-gray-800/60 border-gray-700 text-gray-300 hover:bg-gray-800"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* KPIs respeitando os filtros */}
+      {totals && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Net Total (BRL filtrado)</div>
+            <div className="text-xl font-bold text-white mt-1">{fmtBrl(totals.totalNetBrl)}</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              {totals.withNetCount} com NET · {totals.unavailableNetCount} indisponíveis
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Markup Total (BRL filtrado)</div>
+            <div className="text-xl font-bold text-emerald-400 mt-1">{fmtBrl(totals.totalMarkupBrl)}</div>
+            <div className="text-[11px] text-emerald-300 mt-1">
+              % markup sobre net: <strong>{fmtPct(totals.weightedMarkupPercent)}</strong>
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Total XRS (BRL filtrado)</div>
+            <div className="text-xl font-bold text-blue-300 mt-1">{fmtBrl(totals.totalAmountBrl)}</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              Online XRS: {fmtBrl(totals.totalOnlineXrsBrl)} · Balcão: {fmtBrl(totals.totalCounterXrsBrl)}
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Base Comissão / Comissão ({rate}%)</div>
+            <div className="text-xl font-bold text-amber-300 mt-1">{fmtBrl(totals.totalComissaoBrl)}</div>
+            <div className="text-[11px] text-gray-400 mt-1">
+              Base: {fmtBrl(totals.totalBaseComissaoBrl)}
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div className="text-xs text-gray-400">Reservas Filtradas</div>
+            <div className="text-xl font-bold text-white mt-1">{totals.count}</div>
+            <div className="text-[11px] text-purple-300 mt-1">
+              Check-out feito (CO): <strong>{totals.checkedOutCount}</strong> · Cielo: {fmtBrl(totals.totalCieloPaidBrl)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="bg-red-950/50 border border-red-700 text-red-200 px-4 py-3 rounded-xl text-sm">{error}</div>
+      )}
+
+      {/* Tabela principal */}
+      <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-gray-950 border-b border-gray-800 text-gray-400 uppercase tracking-wider text-[11px]">
+                <th className="py-3 px-3">Reserva / Datas / Estação</th>
+                <th className="py-3 px-3">Cliente / Pgto / Check-out</th>
+                <th className="py-3 px-3 text-right">Net (xrsBasePrice)</th>
+                <th className="py-3 px-3 text-right">Markup (Total − Net)</th>
+                <th className="py-3 px-3 text-right">Total XRS</th>
+                <th className="py-3 px-3 text-right">% Markup</th>
+                <th className="py-3 px-3 text-right">Base Comissão</th>
+                <th className="py-3 px-3 text-right">Comissão ({rate}%)</th>
+                <th className="py-3 px-3">Valores XRS Separados</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-800/80">
+              {loading ? (
+                <tr>
+                  <td colSpan={9} className="py-12 text-center text-gray-400">
+                    Carregando reservas e snapshots XRS...
+                  </td>
+                </tr>
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-12 text-center text-gray-400">
+                    Nenhuma reserva encontrada para os filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((r) => {
+                  const isOpen = !!expandedIds[r.id];
+                  const opMeta = OP_STATUS_LABELS[r.operationalStatus] || {
+                    label: r.operationalStatus,
+                    cls: "bg-gray-800 text-gray-300 border-gray-700",
+                  };
+
+                  return (
+                    <React.Fragment key={r.id}>
+                      <tr className="hover:bg-gray-800/40 align-top">
+                        {/* Reserva / Datas / Estação */}
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="font-bold text-white text-sm">{r.resNumber || "Sem resNumber"}</div>
+                          <div className="text-[11px] text-gray-400">
+                            Pedido: {r.merchantOrderId}
+                          </div>
+                          <div className="text-[11px] text-gray-400 mt-0.5">
+                            Reserva: {formatDateBr(r.createdAtIsoBrt)}
+                          </div>
+                          <div className="text-[11px] text-blue-300">
+                            Retirada: {formatDateBr(r.pickupDate)} → {formatDateBr(r.returnDate)}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                            {r.pickupStation && (
+                              <span className="px-1.5 py-0.5 rounded bg-gray-800 text-gray-200 border border-gray-700 text-[10px] font-semibold">
+                                {r.pickupStation}
+                              </span>
+                            )}
+                            {r.tarifa && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-700/40 text-[10px]">
+                                {r.tarifa}
+                              </span>
+                            )}
+                            {r.carCategory && (
+                              <span className="text-[10px] text-gray-400">{r.carCategory}</span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Cliente / Pagamento / Check-out */}
+                        <td className="py-3 px-3 min-w-[190px]">
+                          <div className="font-medium text-white truncate max-w-[220px]" title={r.customerName}>
+                            {r.customerName}
+                          </div>
+                          <div className="text-[11px] text-gray-400 truncate max-w-[220px]" title={r.customerEmail}>
+                            {r.customerEmail || "—"}
+                          </div>
+                          <div className="flex flex-wrap gap-1 mt-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                r.tipoPagamento === "CREDIT_CARD"
+                                  ? "bg-blue-500/15 text-blue-300 border-blue-500/30"
+                                  : r.tipoPagamento === "PIX"
+                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                    : r.tipoPagamento === "BALCAO"
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                      : "bg-orange-500/15 text-orange-300 border-orange-500/30"
+                              }`}
+                            >
+                              {r.tipoPagamento === "CREDIT_CARD"
+                                ? "Cartão Crédito"
+                                : r.tipoPagamento === "PIX"
+                                  ? "PIX Pago"
+                                  : r.tipoPagamento === "BALCAO"
+                                    ? "Balcão"
+                                    : "PIX Pendente"}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] border ${opMeta.cls}`}>
+                              {opMeta.label}
+                            </span>
+                            {r.checkedOut && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-600/30 text-purple-200 border border-purple-400/50 font-semibold">
+                                Check-out OK
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Net */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.hasNet ? (
+                            <>
+                              <div className="font-semibold text-white">
+                                {fmtMoney(r.netLocal, r.netCurrency)}
+                              </div>
+                              <div className="text-[11px] text-emerald-300">{fmtBrl(r.netBrl)}</div>
+                            </>
+                          ) : (
+                            <div>
+                              <div className="text-gray-400 font-semibold">—</div>
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-gray-800 text-amber-300 border border-amber-500/30 text-[10px]">
+                                net indisponível
+                              </span>
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Markup */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.hasNet ? (
+                            <>
+                              <div className="font-semibold text-emerald-300">
+                                {fmtMoney(r.markupLocal, r.netCurrency)}
+                              </div>
+                              <div className="text-[11px] text-emerald-400">{fmtBrl(r.markupBrl)}</div>
+                            </>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* Total XRS */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.totalLocal !== null || r.totalBrl !== null ? (
+                            <>
+                              <div className="font-semibold text-blue-200">
+                                {fmtMoney(r.totalLocal, r.netCurrency)}
+                              </div>
+                              <div className="text-[11px] text-blue-300">{fmtBrl(r.totalBrl)}</div>
+                            </>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* % Markup */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.hasNet ? (
+                            <span className="font-semibold text-amber-300">{fmtPct(r.markupPercent)}</span>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* Base de comissão */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.baseComissaoBrl !== null ? (
+                            <span className="font-medium text-gray-200">{fmtBrl(r.baseComissaoBrl)}</span>
+                          ) : (
+                            <span className="text-gray-500">—</span>
+                          )}
+                        </td>
+
+                        {/* Comissão */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.geraComissao && r.hasNet ? (
+                            <span className="font-bold text-amber-300">{fmtBrl(r.comissaoBrl)}</span>
+                          ) : (
+                            <span className="text-gray-500" title={r.geraComissao ? "Net indisponível" : "Sem comissão"}>
+                              {r.geraComissao ? "—" : "R$ 0,00"}
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Valores XRS Separados */}
+                        <td className="py-3 px-3 min-w-[230px]">
+                          <div className="space-y-1 text-[11px] text-gray-300">
+                            <div>
+                              Câmbio:{" "}
+                              <strong className="text-white">
+                                {r.exchangeRate !== null ? r.exchangeRate.toFixed(4) : "—"}
+                              </strong>{" "}
+                              · Cielo: <strong className="text-white">{fmtBrl(r.cieloPaidBrl)}</strong>
+                            </div>
+                            {r.xrsBreakdown && (r.xrsBreakdown.onlineDueBrl !== null || r.xrsBreakdown.counterDueBrl !== null) && (
+                              <div className="text-gray-400">
+                                BA Online: {fmtBrl(r.xrsBreakdown.onlineDueBrl)} · Balcão:{" "}
+                                {fmtBrl(r.xrsBreakdown.counterDueBrl)}
+                              </div>
+                            )}
+                            {r.optionalTotalBrl > 0 && (
+                              <div className="text-amber-300">
+                                Opcionais type=&quot;O&quot; (fora do net): {fmtBrl(r.optionalTotalBrl)}
+                              </div>
+                            )}
+                            <button
+                              onClick={() => toggleExpand(r.id)}
+                              className="mt-1 px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-[11px] text-blue-300 font-medium cursor-pointer"
+                            >
+                              {isOpen ? "Ocultar detalhes XRS" : "Ver todos valores XRS"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Detalhes expansíveis: TODOS os valores vindos do XRS separados */}
+                      {isOpen && (
+                        <tr className="bg-gray-950/90 border-b border-gray-800">
+                          <td colSpan={9} className="p-4">
+                            {!r.xrsBreakdown ? (
+                              <div className="text-gray-400 text-xs">
+                                Nenhum XML do XRS foi carregado para esta reserva ainda. Clique em &quot;Carregar pendentes&quot; ou &quot;Reprocessar todas&quot;.
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                {/* Bloco 1: Quote bruto XRS + PayerList */}
+                                <div className="bg-gray-900 border border-gray-800 rounded-lg p-3 space-y-3">
+                                  <div className="flex items-center justify-between">
+                                    <h3 className="font-semibold text-white text-xs">
+                                      1. Atributos Brutos do &lt;quote&gt; ({r.xrsBreakdown.source})
+                                    </h3>
+                                    <span className="text-[10px] text-gray-400">
+                                      Status XRS: {r.xrsBreakdown.xrsStatusCode || "—"}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">xrsBasePrice</div>
+                                      <div className="font-bold text-emerald-300">
+                                        {r.xrsBreakdown.quoteRaw?.xrsBasePrice || "— (ausente)"}
+                                      </div>
+                                    </div>
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">totalRateEstimate</div>
+                                      <div className="font-bold text-blue-300">
+                                        {r.xrsBreakdown.quoteRaw?.totalRateEstimate || "—"}
+                                      </div>
+                                    </div>
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">totalRateEstimateInBookingCurrency</div>
+                                      <div className="font-bold text-white">
+                                        {r.xrsBreakdown.quoteRaw?.totalRateEstimateInBookingCurrency || "—"}
+                                      </div>
+                                    </div>
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">currency / bookingCurrency</div>
+                                      <div className="font-semibold text-gray-200">
+                                        {r.xrsBreakdown.quoteRaw?.currency || "—"} /{" "}
+                                        {r.xrsBreakdown.quoteRaw?.bookingCurrencyOfTotalRateEstimate || "—"}
+                                      </div>
+                                    </div>
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">exchangeRate (congelado)</div>
+                                      <div className="font-semibold text-gray-200">
+                                        {r.xrsBreakdown.quoteRaw?.exchangeRate || "—"}
+                                      </div>
+                                    </div>
+                                    <div className="bg-gray-950 rounded p-2">
+                                      <div className="text-gray-400">basePrice / isPrepaid</div>
+                                      <div className="font-semibold text-gray-200">
+                                        {r.xrsBreakdown.quoteRaw?.basePrice || "—"} ·{" "}
+                                        {r.xrsBreakdown.quoteRaw?.isPrepaid || "—"}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* PayerList */}
+                                  <div>
+                                    <h4 className="font-semibold text-gray-300 text-[11px] mb-1.5">
+                                      2. Divisão &lt;payerList&gt; (Online BA × Balcão Condutor)
+                                    </h4>
+                                    {r.xrsBreakdown.payers.length === 0 ? (
+                                      <div className="text-[11px] text-gray-500">Sem payerList no XML.</div>
+                                    ) : (
+                                      <div className="space-y-1">
+                                        {r.xrsBreakdown.payers.map((p, idx) => (
+                                          <div
+                                            key={idx}
+                                            className="flex items-center justify-between bg-gray-950 rounded px-2.5 py-1.5 text-[11px]"
+                                          >
+                                            <span>
+                                              {p.side === "online"
+                                                ? `Conta Empresarial (BA ${p.businessAccount})`
+                                                : `Balcão Condutor (${p.dvrName || "Driver"})`}
+                                            </span>
+                                            <span className="font-semibold text-white">
+                                              {fmtMoney(p.dueLocal, r.netCurrency)} | {fmtBrl(p.dueBrl)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Bloco 2: ChargeLines separadas */}
+                                <div className="bg-gray-900 border border-gray-800 rounded-lg p-3 space-y-2">
+                                  <h3 className="font-semibold text-white text-xs">
+                                    3. Linhas de Cobrança &lt;chargeList&gt; ({r.xrsBreakdown.chargeLines.length})
+                                  </h3>
+                                  {r.xrsBreakdown.chargeLines.length === 0 ? (
+                                    <div className="text-[11px] text-gray-500">Sem chargeLines registradas.</div>
+                                  ) : (
+                                    <div className="max-h-56 overflow-y-auto divide-y divide-gray-800 text-[11px]">
+                                      {r.xrsBreakdown.chargeLines.map((cl, idx) => (
+                                        <div key={idx} className="py-1.5 flex items-center justify-between gap-2">
+                                          <div>
+                                            <span className="text-white font-medium">{cl.chrgTyDesc || cl.chrgTy}</span>{" "}
+                                            <span className="text-gray-500">
+                                              ({cl.chrgTy}
+                                              {cl.auxK ? `/${cl.auxK}` : ""})
+                                            </span>{" "}
+                                            <span
+                                              className={`ml-1 px-1 py-0.5 rounded text-[10px] ${
+                                                cl.payerSide === "online"
+                                                  ? "bg-teal-950 text-teal-300"
+                                                  : "bg-amber-950 text-amber-300"
+                                              }`}
+                                            >
+                                              {cl.payerSide === "online" ? `BA ${cl.businessAccount}` : "Balcão"}
+                                            </span>
+                                          </div>
+                                          <div className="text-right whitespace-nowrap font-mono">
+                                            {fmtMoney(cl.price, r.netCurrency)} · {fmtBrl(cl.priceInBookingCurrency)}
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Bloco 3: Proteções separadas (I / M / O) */}
+                                <div className="bg-gray-900 border border-gray-800 rounded-lg p-3 space-y-2 lg:col-span-2">
+                                  <h3 className="font-semibold text-white text-xs">
+                                    4. &lt;insuranceList&gt; separado — Inclusas (I), Mandatórias (M) e Opcionais (O - fora do Net/Total)
+                                  </h3>
+                                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px]">
+                                    <div className="bg-gray-950 rounded p-2.5">
+                                      <div className="font-semibold text-emerald-300 mb-1.5">
+                                        Inclusas type=&quot;I&quot; ({r.xrsBreakdown.includedInsurances.length})
+                                      </div>
+                                      {r.xrsBreakdown.includedInsurances.length === 0 ? (
+                                        <div className="text-gray-500">Nenhuma</div>
+                                      ) : (
+                                        r.xrsBreakdown.includedInsurances.map((ins, i) => (
+                                          <div key={i} className="border-t border-gray-800/70 py-1">
+                                            <div className="font-semibold text-white">{ins.code}</div>
+                                            <div className="text-gray-400">
+                                              Diária: {fmtMoney(ins.dailyPrice, r.netCurrency)} | Franquia:{" "}
+                                              {fmtMoney(ins.excessLocal, r.netCurrency)} ({fmtBrl(ins.excessBrl)})
+                                            </div>
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+
+                                    <div className="bg-gray-950 rounded p-2.5">
+                                      <div className="font-semibold text-blue-300 mb-1.5">
+                                        Mandatórias type=&quot;M&quot; ({r.xrsBreakdown.mandatoryInsurances.length})
+                                      </div>
+                                      {r.xrsBreakdown.mandatoryInsurances.length === 0 ? (
+                                        <div className="text-gray-500">Nenhuma</div>
+                                      ) : (
+                                        r.xrsBreakdown.mandatoryInsurances.map((ins, i) => (
+                                          <div key={i} className="border-t border-gray-800/70 py-1">
+                                            <div className="font-semibold text-white">
+                                              {ins.code} {ins.descr ? `— ${ins.descr}` : ""}
+                                            </div>
+                                            <div className="text-gray-400">
+                                              Diária (price): {fmtMoney(ins.dailyPrice, r.netCurrency)} ({fmtBrl(ins.dailyPriceBrl)})
+                                            </div>
+                                            <div className="text-gray-200">
+                                              Total locação (rentalPriceAI): {fmtMoney(ins.rentalPriceAI, r.netCurrency)} (
+                                              {fmtBrl(ins.rentalPriceBrlAI)})
+                                            </div>
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+
+                                    <div className="bg-gray-950 rounded p-2.5 border border-amber-500/30">
+                                      <div className="font-semibold text-amber-300 mb-1.5">
+                                        Opcionais type=&quot;O&quot; ({r.xrsBreakdown.optionalInsurances.length}) — NÃO entram no Net/Total
+                                      </div>
+                                      {r.xrsBreakdown.optionalInsurances.length === 0 ? (
+                                        <div className="text-gray-500">Nenhum opcional</div>
+                                      ) : (
+                                        r.xrsBreakdown.optionalInsurances.map((ins, i) => (
+                                          <div key={i} className="border-t border-gray-800/70 py-1">
+                                            <div className="font-semibold text-white">
+                                              {ins.code} {ins.descr ? `— ${ins.descr}` : ""}
+                                            </div>
+                                            <div className="text-gray-400">
+                                              Diária (price): {fmtMoney(ins.dailyPrice, r.netCurrency)} ({fmtBrl(ins.dailyPriceBrl)})
+                                            </div>
+                                            <div className="text-amber-200 font-semibold">
+                                              Total locação (rentalPriceAI): {fmtMoney(ins.rentalPriceAI, r.netCurrency)} (
+                                              {fmtBrl(ins.rentalPriceBrlAI)})
+                                            </div>
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {r.xrsBreakdown.equipments && r.xrsBreakdown.equipments.length > 0 && (
+                                    <div className="pt-2 border-t border-gray-800">
+                                      <div className="font-semibold text-gray-300 text-[11px] mb-1">
+                                        5. Equipamentos &lt;equipmentList&gt; ({r.xrsBreakdown.equipments.length})
+                                      </div>
+                                      <div className="flex flex-wrap gap-2">
+                                        {r.xrsBreakdown.equipments.map((eq, i) => (
+                                          <div key={i} className="bg-gray-950 rounded px-2.5 py-1.5 text-[11px]">
+                                            <strong className="text-white">
+                                              {eq.qty}x {eq.code}
+                                            </strong>{" "}
+                                            ({eq.type || "O"}) — Diária: {fmtMoney(eq.dailyPrice, r.netCurrency)} · Total:{" "}
+                                            {fmtMoney(eq.rentalPriceAI, r.netCurrency)} ({fmtBrl(eq.rentalPriceBrlAI)})
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+
+            {/* Rodapé totalizador em BRL respeitando rigorosamente os filtros */}
+            {totals && rows.length > 0 && (
+              <tfoot>
+                <tr className="bg-gray-950 border-t-2 border-gray-700 text-xs font-bold text-white">
+                  <td className="py-3 px-3">
+                    TOTAIS ({totals.count} reservas filtradas)
+                  </td>
+                  <td className="py-3 px-3 text-[11px] font-normal text-gray-300">
+                    {totals.withNetCount} com NET · {totals.unavailableNetCount} indisponíveis · {totals.checkedOutCount} CO
+                  </td>
+                  <td className="py-3 px-3 text-right text-emerald-300 whitespace-nowrap">
+                    {fmtBrl(totals.totalNetBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                    {fmtBrl(totals.totalMarkupBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-blue-300 whitespace-nowrap">
+                    {fmtBrl(totals.totalAmountBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
+                    {fmtPct(totals.weightedMarkupPercent)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-gray-200 whitespace-nowrap">
+                    {fmtBrl(totals.totalBaseComissaoBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
+                    {fmtBrl(totals.totalComissaoBrl)}
+                  </td>
+                  <td className="py-3 px-3 text-[11px] font-normal text-gray-300">
+                    Cielo total: <strong className="text-white">{fmtBrl(totals.totalCieloPaidBrl)}</strong>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -485,8 +485,12 @@ export interface ReadBookingResult {
     totalRateEstimateInBookingCurrency?: string;
     currency?: string;
     bookingCurrency?: string;
+    bookingCurrencyOfTotalRateEstimate?: string;
     basePrice?: string;
+    xrsBasePrice?: string;
+    exchangeRate?: string;
   };
+  reservationNode?: any;
   driver?: {
     firstName?: string;
     lastName?: string;
@@ -592,7 +596,10 @@ export async function readBooking(resNumber: string): Promise<ReadBookingResult>
       totalRateEstimateInBookingCurrency: quoteNode.totalRateEstimateInBookingCurrency ? String(quoteNode.totalRateEstimateInBookingCurrency) : (quoteNode.totalRateEstimate ? String(quoteNode.totalRateEstimate) : undefined),
       currency: quoteNode.currency ? String(quoteNode.currency) : undefined,
       bookingCurrency: quoteNode.bookingCurrency ? String(quoteNode.bookingCurrency) : undefined,
+      bookingCurrencyOfTotalRateEstimate: quoteNode.bookingCurrencyOfTotalRateEstimate ? String(quoteNode.bookingCurrencyOfTotalRateEstimate) : undefined,
       basePrice: quoteNode.basePrice ? String(quoteNode.basePrice) : undefined,
+      xrsBasePrice: quoteNode.xrsBasePrice ? String(quoteNode.xrsBasePrice) : undefined,
+      exchangeRate: quoteNode.exchangeRate ? String(quoteNode.exchangeRate) : undefined,
     } : undefined;
 
     // Driver / Cliente
@@ -641,6 +648,7 @@ export async function readBooking(resNumber: string): Promise<ReadBookingResult>
       warnings,
       isRejected,
       raw: resNode,
+      reservationNode: resNode,
       quote,
       driver,
     };

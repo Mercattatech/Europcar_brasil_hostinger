@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
+import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { acquirePixLock, releasePixLock } from '@/lib/pixLock';
 import { signConversionToken } from '@/lib/tracking/eventId';
 import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
@@ -132,6 +133,7 @@ export async function GET(request: Request) {
       let resNumber = reservaLocal.merchantOrderId;
       let isBookingOnRequest = false;
       let xrsStatus = 'S';
+      let xrsNetData: any = null;
       try {
           const xrsRes = await executeXRSBooking({
               bookingData: parsedData.booking,
@@ -146,6 +148,7 @@ export async function GET(request: Request) {
              resNumber = xrsRes.resNumber;
              isBookingOnRequest = !!xrsRes.isOnRequest;
              xrsStatus = xrsRes.xrsStatusCode || (isBookingOnRequest ? 'R' : 'S');
+             xrsNetData = xrsRes.xrsNetData || null;
              console.log(`[pix-status] ✅ Reserva XRS criada: ${resNumber} (OnRequest: ${isBookingOnRequest}, opStatus: ${xrsStatus})`);
           }
       } catch (e: any) {
@@ -167,6 +170,7 @@ export async function GET(request: Request) {
       const finalStatus = isBookingOnRequest ? 'ON_REQUEST' : 'CONFIRMED_PREPAID';
       const finalOpStatus = xrsStatus;
 
+      await ensureXrsNetColumns().catch(() => {});
       await prisma.localReservation.update({
           where: { id: reservaLocal.id },
           data: {
@@ -174,6 +178,7 @@ export async function GET(request: Request) {
               status: finalStatus,
               operationalStatus: finalOpStatus,
               customerData: JSON.stringify(updatedCustomerData),
+              ...(xrsNetData || {}),
           }
       });
 
