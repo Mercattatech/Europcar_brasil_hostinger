@@ -67,22 +67,18 @@ RUN addgroup --system --gid 1001 nodejs && \
     adduser  --system --uid 1001 nextjs
 
 # Copia apenas os artefatos necessários do stage de build
-COPY --from=builder /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 # Prisma schema (necessário em runtime para migrações/queries)
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
+COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
 
 # Copia prisma CLI necessário para rodar migrate deploy no startup
-COPY --from=builder /app/node_modules/.bin ./node_modules/.bin
-COPY --from=builder /app/node_modules/prisma ./node_modules/prisma
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/prisma ./node_modules/prisma
 
-# Muda para root para dar permissão de execução, depois volta para nextjs
-USER root
-RUN chown -R nextjs:nodejs /app/node_modules/.bin /app/node_modules/prisma 2>/dev/null || true
 USER nextjs
 
 
@@ -92,5 +88,5 @@ ENV PORT=3000 \
     HOSTNAME="0.0.0.0"
 
 # Roda migrate deploy ao iniciar (|| true = não falha se já aplicado ou se houver erro)
-# Usa caminho direto ao binário — evita tentativa de download do npx
-CMD ["sh", "-c", "node node_modules/.bin/prisma migrate deploy 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261110120000_add_sellers_payment_links/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261110150000_nullable_payment_link_seller/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261206180000_add_tracking_outbox_and_attribution/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261206200000_add_seo_geo_engine/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261207180000_ensure_xrs_config_columns/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261207190000_add_coupon_dual_scope_and_premium/migration.sql 2>&1 || true; node node_modules/.bin/prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261210160000_add_xrs_net_commission_fields/migration.sql 2>&1 || true; node server.js"]
+# Usa caminho direto ao entrypoint do Prisma CLI — evita symlink .bin e camada extra de chown
+CMD ["sh", "-c", "node node_modules/prisma/build/index.js migrate deploy 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261110120000_add_sellers_payment_links/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261110150000_nullable_payment_link_seller/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261206180000_add_tracking_outbox_and_attribution/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261206200000_add_seo_geo_engine/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261207180000_ensure_xrs_config_columns/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261207190000_add_coupon_dual_scope_and_premium/migration.sql 2>&1 || true; node node_modules/prisma/build/index.js db execute --schema prisma/schema.prisma --file prisma/migrations/20261210160000_add_xrs_net_commission_fields/migration.sql 2>&1 || true; node server.js"]

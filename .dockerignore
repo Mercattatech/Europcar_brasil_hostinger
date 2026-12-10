@@ -43,3 +43,8 @@ Europcar_KingHost_Standalone.zip
 
 # Docs e configs locais
 README.md
+docs/
+tests/
+scripts/
+*.pdf
+*.log
