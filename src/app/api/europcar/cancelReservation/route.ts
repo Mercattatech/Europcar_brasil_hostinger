@@ -9,6 +9,7 @@ import prisma from '@/lib/prisma';
 import { sendTransactionalEmail } from '@/lib/emailService';
 import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
 import { dispatchCancellationOrRefund } from '@/lib/tracking/dispatcher';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 
 export const dynamic = 'force-dynamic';
 
@@ -82,6 +83,14 @@ export async function POST(request: Request) {
             data: { status: 'CANCELLED' }
           });
           voidCieloPaymentForLocalReservation(localRes.id).catch(() => {});
+          recordReservationEvent({
+            reservation: localRes,
+            eventType: 'CANCELADA',
+            source: 'CANCEL_API',
+            newStatus: 'CANCELLED',
+            newOpStatus: 'CC',
+            reason: body?.reason ? String(body.reason).trim() : 'Cancelada (já constava cancelada na Europcar)',
+          }).catch(() => {});
 
           if (localRes?.customerData) {
              // customerData é gravado como string JSON — sem o parse, cd.email era undefined e o e-mail nunca saía
@@ -187,6 +196,14 @@ export async function POST(request: Request) {
           data: { status: 'CANCELLED' }
         });
         voidCieloPaymentForLocalReservation(localRes.id).catch(() => {});
+        recordReservationEvent({
+          reservation: localRes,
+          eventType: 'CANCELADA',
+          source: 'CANCEL_API',
+          newStatus: 'CANCELLED',
+          newOpStatus: 'CC',
+          reason: body?.reason ? String(body.reason).trim() : 'Cancelamento confirmado via site/painel',
+        }).catch(() => {});
 
         try {
           const cdParsed: any = typeof localRes.customerData === 'string' ? JSON.parse(localRes.customerData) : (localRes.customerData || {});

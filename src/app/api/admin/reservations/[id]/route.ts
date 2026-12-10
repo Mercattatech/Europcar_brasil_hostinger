@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { cancelXRSReservation, voidCieloPaymentForLocalReservation } from '@/lib/europcar/cancelService';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { recordReservationEvent, mapOperationalStatusToEventType } from '@/lib/reservations/recordReservationEvent';
 export const dynamic = 'force-dynamic';
 
 // PATCH - Update reservation status
@@ -16,12 +17,13 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       if (body.status !== undefined) updateData.status = body.status;
       if (body.operationalStatus !== undefined) updateData.operationalStatus = body.operationalStatus;
 
+      const current = await prisma.localReservation.findUnique({ where: { id: params.id } });
+
       // Selecionar "Cancelada" no dropdown de status também precisa avisar o GreenWay
       // (XRS cancelReservation) — não só marcar localmente, senão a reserva continua
       // ativa/cobrando no sistema da Europcar.
       let xrsCancelResult: any = null;
       if (body.status === 'CANCELLED') {
-         const current = await prisma.localReservation.findUnique({ where: { id: params.id } });
          if (current && current.status !== 'CANCELLED' && current.resNumber && !current.resNumber.startsWith('LOCAL_')) {
             try {
                const { hasError, raw, errorMsg } = await cancelXRSReservation(current.resNumber);
@@ -40,6 +42,23 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       if (body.status === 'CANCELLED') {
          voidCieloPaymentForLocalReservation(params.id).catch(() => {});
       }
+
+      const evType = mapOperationalStatusToEventType({
+         previousStatus: current?.status,
+         newStatus: updated.status,
+         previousOpStatus: current?.operationalStatus,
+         newOpStatus: updated.operationalStatus,
+      });
+      recordReservationEvent({
+         reservation: updated,
+         eventType: evType,
+         source: 'ADMIN_PANEL',
+         previousStatus: current?.status || null,
+         newStatus: updated.status,
+         previousOpStatus: current?.operationalStatus || null,
+         newOpStatus: updated.operationalStatus,
+         reason: body?.reason ? String(body.reason).trim() : 'Atualização de status no painel administrativo',
+      }).catch(() => {});
 
       return NextResponse.json({ ...updated, xrsCancelled: xrsCancelResult?.success });
    } catch (error: any) {
@@ -82,6 +101,17 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
          data: { status: 'CANCELLED' }
       });
       voidCieloPaymentForLocalReservation(params.id).catch(() => {});
+
+      recordReservationEvent({
+         reservation: updated,
+         eventType: 'CANCELADA',
+         source: 'ADMIN_PANEL',
+         previousStatus: reservation.status,
+         newStatus: 'CANCELLED',
+         previousOpStatus: reservation.operationalStatus,
+         newOpStatus: updated.operationalStatus,
+         reason: 'Cancelamento administrativo pelo painel',
+      }).catch(() => {});
 
       return NextResponse.json({
          success: true,

@@ -4,6 +4,7 @@ import { readBooking } from '@/lib/europcar/xrsClient';
 import { sendTransactionalEmail } from '@/lib/emailService';
 import { voidCieloPaymentForLocalReservation } from '@/lib/europcar/cancelService';
 import { checkAdmin } from '@/lib/checkAdmin';
+import { recordReservationEvent, mapOperationalStatusToEventType } from '@/lib/reservations/recordReservationEvent';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -250,7 +251,7 @@ export async function POST(req: Request) {
         console.log(`[sync-greenway] ${res.resNumber}: status=${res.status}${statusChanged ? ` → ${newStatus}` : ''} | opStatus=${oldOpStatus} → ${newOpStatus} (XRS: ${xrs.xrsStatusCode})${amountChanged ? ` | valor=R$ ${(res.amountInCents||0)/100} → R$ ${newAmountInCents/100}` : ''}`);
 
         // Atualizar no banco
-        await prisma.localReservation.update({
+        const updatedRes = await prisma.localReservation.update({
           where: { id: res.id },
           data: {
             ...(statusChanged && newStatus ? { status: newStatus } : {}),
@@ -259,6 +260,31 @@ export async function POST(req: Request) {
             ...(updatedCustomerDataStr ? { customerData: updatedCustomerDataStr } : {}),
           },
         });
+
+        const gwEventType = mapOperationalStatusToEventType({
+          previousStatus: res.status,
+          newStatus: updatedRes.status,
+          previousOpStatus: oldOpStatus,
+          newOpStatus,
+          amountChanged,
+        });
+        const isTerminalUnique =
+          gwEventType === 'CHECKOUT' ||
+          gwEventType === 'NO_SHOW' ||
+          gwEventType === 'CANCELADA';
+        recordReservationEvent({
+          reservation: updatedRes,
+          eventType: gwEventType,
+          source: 'SYNC_GREENWAY',
+          previousStatus: res.status,
+          newStatus: updatedRes.status,
+          previousOpStatus: oldOpStatus,
+          newOpStatus,
+          eventKey: isTerminalUnique ? `sync:${res.id}:${gwEventType}` : undefined,
+          reason: amountChanged && !opStatusChanged && !statusChanged
+            ? 'Valor sincronizado com o GreenWay'
+            : `Sincronização GreenWay: opStatus ${oldOpStatus} → ${newOpStatus}`,
+        }).catch(() => {});
 
         let action = amountChanged && !statusChanged ? 'amount_synced' : 'status_updated';
 

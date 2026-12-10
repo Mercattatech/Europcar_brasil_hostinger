@@ -495,6 +495,13 @@ export type AuditMarkupStatus =
   | 'DIVERGENT'
   | 'NO_ADMIN_RECORD';
 
+export type DivergenceReasonCode =
+  | 'NONE'
+  | 'ONLINE_ONLY_MARKUP'
+  | 'EXTRAS_OR_SNOW_ZERO'
+  | 'LOWER_THAN_SET_MARKUP'
+  | 'HIGHER_THAN_SET_MARKUP';
+
 export interface RealMarkupAuditParams {
   isPoa: boolean;
   tipoPagamento: 'CREDIT_CARD' | 'PIX' | 'BALCAO' | 'PIX_PENDING';
@@ -523,6 +530,9 @@ export interface RealMarkupAuditResult {
   expectedMarkupBrl: number | null;
   diffPercentPoints: number | null;
   auditStatus: AuditMarkupStatus;
+  divergenceReasonCode: DivergenceReasonCode;
+  divergenceShortLabel: string | null;
+  divergenceExplanation: string | null;
   baseComissaoBrl: number | null;
   comissaoBrl: number;
 }
@@ -639,6 +649,9 @@ export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarku
       expectedMarkupBrl: 0,
       diffPercentPoints: 0,
       auditStatus: 'POA_NO_MARKUP',
+      divergenceReasonCode: 'NONE',
+      divergenceShortLabel: null,
+      divergenceExplanation: null,
       baseComissaoBrl: 0,
       comissaoBrl: 0,
     };
@@ -663,6 +676,9 @@ export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarku
       expectedMarkupBrl: null,
       diffPercentPoints: null,
       auditStatus: 'NET_UNAVAILABLE',
+      divergenceReasonCode: 'NONE',
+      divergenceShortLabel: null,
+      divergenceExplanation: null,
       baseComissaoBrl: null,
       comissaoBrl: 0,
     };
@@ -702,6 +718,53 @@ export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarku
     auditStatus = Math.abs(diffPercentPoints) <= 0.6 ? 'MATCH' : 'DIVERGENT';
   }
 
+  let divergenceReasonCode: DivergenceReasonCode = 'NONE';
+  let divergenceShortLabel: string | null = null;
+  let divergenceExplanation: string | null = null;
+
+  if (auditStatus === 'DIVERGENT' && adminPct !== null && diffPercentPoints !== null) {
+    const brlFmt = (n: number) => `R$ ${n.toFixed(2).replace('.', ',')}`;
+    const pctFmt = (n: number) => `${n.toFixed(2).replace('.', ',')}%`;
+
+    const expectedOnlineOnlyBrl =
+      cleanOnline !== null && cleanOnline > 0 ? round2(cleanOnline * (adminPct / 100)) : null;
+
+    if (
+      cleanOnline !== null &&
+      cleanOnline > 0 &&
+      counterBrl > 0 &&
+      expectedOnlineOnlyBrl !== null &&
+      Math.abs(markupBeforeCouponBrl - expectedOnlineOnlyBrl) <= Math.max(1.5, cleanOnline * 0.01)
+    ) {
+      divergenceReasonCode = 'ONLINE_ONLY_MARKUP';
+      divergenceShortLabel = 'Markup aplicado só no Online (BA)';
+      divergenceExplanation =
+        `Os ${pctFmt(adminPct)} do painel foram aplicados somente sobre a parte paga Online (${brlFmt(cleanOnline)}), ` +
+        `gerando ${brlFmt(markupBeforeCouponBrl)} de margem. A parte paga no Balcão (${brlFmt(counterBrl)}) entrou sem markup (0%). ` +
+        `Quando dividimos esses ${brlFmt(markupBeforeCouponBrl)} pelo pacote total com Balcão (${brlFmt(markupBaseBrl)}), o % efetivo cai para ${pctFmt(markupBeforeCouponPercent ?? 0)}.`;
+    } else if (cleanNoMarkup > 0 && diffPercentPoints < 0) {
+      divergenceReasonCode = 'EXTRAS_OR_SNOW_ZERO';
+      divergenceShortLabel = 'Extras / itens 0% ou regra por país';
+      divergenceExplanation =
+        `Esta reserva possui ${brlFmt(cleanNoMarkup)} em itens sem margem (0%, como extras opcionais ou equipamento de inverno), ` +
+        `e/ou teve regra de margem por país/promoção vigente no checkout diferente do % setado (${pctFmt(adminPct)}), ` +
+        `além de possível variação cambial entre o valor cobrado na Cielo (${brlFmt(cleanCielo)}) e o retorno final do XRS.`;
+    } else if (diffPercentPoints < 0) {
+      divergenceReasonCode = 'LOWER_THAN_SET_MARKUP';
+      divergenceShortLabel = 'Margem menor que o % setado no pacote';
+      divergenceExplanation =
+        `O valor cobrado na Cielo (${brlFmt(cleanCielo)}) ficou abaixo do esperado para ${pctFmt(adminPct)} sobre o pacote inteiro (${brlFmt(markupBaseBrl)}). ` +
+        `Motivos comuns: (1) markup aplicado só sobre o Online/BA (${cleanOnline !== null ? brlFmt(cleanOnline) : '—'}) deixando taxas locais do Balcão (${brlFmt(counterBrl)}) a 0%, ` +
+        `(2) regra específica por país/promoção no momento da compra, ou (3) diferença de câmbio entre o checkout e a emissão final no XRS.`;
+    } else {
+      divergenceReasonCode = 'HIGHER_THAN_SET_MARKUP';
+      divergenceShortLabel = 'Margem acima do % registrado';
+      divergenceExplanation =
+        `O valor cobrado na Cielo (${brlFmt(cleanCielo)}) resultou em ${pctFmt(markupBeforeCouponPercent ?? 0)} sobre a base, acima dos ${pctFmt(adminPct)} registrados. ` +
+        `Isso acontece quando a tarifa ou o câmbio retornado no XRS caiu entre a cotação do checkout e a confirmação final, ou quando a margem configurada no dia da venda era maior que a registrada na reserva.`;
+    }
+  }
+
   const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && status !== 'CANCELLED';
   const baseComissaoBrl = Math.max(0, round2(markupRealBrl));
   const comissaoBrl = geraComissao ? round2(baseComissaoBrl * (commissionRate / 100)) : 0;
@@ -720,6 +783,9 @@ export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarku
     expectedMarkupBrl,
     diffPercentPoints,
     auditStatus,
+    divergenceReasonCode,
+    divergenceShortLabel,
+    divergenceExplanation,
     baseComissaoBrl,
     comissaoBrl,
   };

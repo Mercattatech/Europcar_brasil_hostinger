@@ -1127,3 +1127,61 @@ model SeoPublishLog {
   @@index([entityType, entityId])
   @@index([createdAt])
 }
+
+model ReservationEvent {
+  id                 String   @id @default(uuid())
+  eventKey           String?  @unique @map("event_key")
+  eventType          String   @map("event_type")
+  eventAt            DateTime @default(now()) @map("event_at")
+  source             String
+  reason             String?  @db.Text
+
+  reservationId      String?  @map("reservation_id")
+  resNumber          String?  @map("res_number")
+  merchantOrderId    String?  @map("merchant_order_id")
+  previousStatus     String?  @map("previous_status")
+  newStatus          String?  @map("new_status")
+  previousOpStatus   String?  @map("previous_op_status")
+  newOpStatus        String?  @map("new_op_status")
+
+  customerName       String?  @map("customer_name")
+  customerEmail      String?  @map("customer_email")
+  customerPhone      String?  @map("customer_phone")
+  customerDocument   String?  @map("customer_document")
+
+  pickupStation      String?  @map("pickup_station")
+  returnStation      String?  @map("return_station")
+  pickupDate         String?  @map("pickup_date")
+  returnDate         String?  @map("return_date")
+  carCategory        String?  @map("car_category")
+  carName            String?  @map("car_name")
+  contractId         String?  @map("contract_id")
+  tariffType         String?  @map("tariff_type")
+  paymentMethod      String?  @map("payment_method")
+
+  currency           String?
+  exchangeRate       Decimal? @map("exchange_rate") @db.Decimal(12, 6)
+  originalXrsBrl     Decimal? @map("original_xrs_brl") @db.Decimal(12, 2)
+  originalXrsLocal   Decimal? @map("original_xrs_local") @db.Decimal(12, 2)
+  markupBaseBrl      Decimal? @map("markup_base_brl") @db.Decimal(12, 2)
+  clientTotalBrl     Decimal? @map("client_total_brl") @db.Decimal(12, 2)
+  cieloPaidBrl       Decimal? @map("cielo_paid_brl") @db.Decimal(12, 2)
+  onlineXrsBrl       Decimal? @map("online_xrs_brl") @db.Decimal(12, 2)
+  counterXrsBrl      Decimal? @map("counter_xrs_brl") @db.Decimal(12, 2)
+  markupRealBrl      Decimal? @map("markup_real_brl") @db.Decimal(12, 2)
+  markupRealPercent  Decimal? @map("markup_real_percent") @db.Decimal(8, 2)
+  adminMarkupPercent Decimal? @map("admin_markup_percent") @db.Decimal(8, 2)
+  couponCode         String?  @map("coupon_code")
+  couponDiscountBrl  Decimal? @map("coupon_discount_brl") @db.Decimal(12, 2)
+  commissionBrl      Decimal? @map("commission_brl") @db.Decimal(12, 2)
+
+  sellerId           String?  @map("seller_id")
+  metadata           Json?
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@index([eventAt])
+  @@index([eventType])
+  @@index([resNumber])
+  @@index([reservationId])
+  @@index([pickupStation])
+}

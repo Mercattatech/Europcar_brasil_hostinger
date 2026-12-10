@@ -7,6 +7,7 @@ import { executeXRSBooking } from '@/lib/europcar/bookXRS';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
 import { dispatchReservationOutcome } from '@/lib/tracking/dispatcher';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,7 +120,7 @@ export async function GET() {
                      isSandbox: cieloConfig.isSandbox === true,
                   };
                   await ensureXrsNetColumns().catch(() => {});
-                  await prisma.localReservation.update({
+                  const updatedReserva = await prisma.localReservation.update({
                      where: { id: reserva.id },
                      data: {
                         resNumber,
@@ -129,6 +130,18 @@ export async function GET() {
                         ...(xrsNetData || {}),
                      }
                   });
+
+                  recordReservationEvent({
+                    reservation: updatedReserva,
+                    eventType: 'PIX_PAGO',
+                    source: 'CRON_SYNC_PIX',
+                    previousStatus: reserva.status,
+                    newStatus: updatedReserva.status,
+                    previousOpStatus: reserva.operationalStatus,
+                    newOpStatus: xrsStatus,
+                    eventKey: `pix_pago:${reserva.id}`,
+                    reason: isBookingOnRequest ? 'PIX confirmado pelo cron (On-Request)' : 'PIX confirmado pelo cron e emitido no XRS',
+                  }).catch(() => {});
 
                   // Tracking Enterprise PIX sincronizado via cron (idempotente via merchantOrderId)
                   try {

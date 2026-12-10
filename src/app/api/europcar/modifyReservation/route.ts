@@ -12,6 +12,7 @@ import { sendTransactionalEmail } from '@/lib/emailService';
 import { fetchXrsSnapshot } from '@/lib/email/xrsReservationSnapshot';
 import { getEquipmentMeta } from '@/lib/europcar/equipmentCatalog';
 import { isSnowChainsCharge } from '@/lib/europcar/paymentSplit';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
@@ -321,10 +322,38 @@ export async function POST(request: Request) {
           }
           // Grava como string JSON — mesmo formato usado no resto do sistema (bookReservation, sync-pix...).
           // Gravar o objeto direto fazia /api/reservas/user falhar no JSON.parse e a reserva sumia do login do cliente.
-          await prisma.localReservation.update({
+          const updatedRes = await prisma.localReservation.update({
             where: { id: localRes.id },
             data: { customerData: JSON.stringify(cd), updatedAt: new Date() }
           });
+
+          const modChanges: string[] = [];
+          if (pickupDate || returnDate || pickupTime || returnTime) modChanges.push('datas/horários');
+          if (pickupStationID || returnStationID) modChanges.push('estações');
+          if (carCategory) modChanges.push('categoria');
+          if (hasFlightChange) modChanges.push('voo');
+          if (hasEquipmentChange) modChanges.push('extras/acessórios');
+
+          recordReservationEvent({
+            reservation: updatedRes,
+            eventType: 'ALTERADA',
+            source: 'MODIFY_API',
+            previousStatus: localRes.status,
+            newStatus: updatedRes.status,
+            previousOpStatus: localRes.operationalStatus,
+            newOpStatus: updatedRes.operationalStatus,
+            reason: `Alteração via ${isAdminCall ? 'painel' : 'site'}: ${modChanges.join(', ') || 'dados da reserva'}`,
+            metadata: {
+              changes: modChanges,
+              pickupDate: cd.booking?.pickupDate || null,
+              returnDate: cd.booking?.returnDate || null,
+              pickupStation: cd.booking?.pickupStation || null,
+              returnStation: cd.booking?.returnStation || null,
+              carCategory: cd.booking?.car?.carCategoryCode || null,
+              flightNumber: cd.flightNumber || null,
+              equipmentCount: Array.isArray(cd.booking?.xrsEquipment) ? cd.booking.xrsEquipment.length : 0,
+            },
+          }).catch(() => {});
 
           // Send modification email
           if (cd.email) {
@@ -358,10 +387,21 @@ export async function POST(request: Request) {
             : localRes.customerData;
           if (cleanFlight) cd.flightNumber = cleanFlight;
           else delete cd.flightNumber;
-          await prisma.localReservation.update({
+          const updatedRes = await prisma.localReservation.update({
             where: { id: localRes.id },
             data: { customerData: JSON.stringify(cd), updatedAt: new Date() }
           });
+          recordReservationEvent({
+            reservation: updatedRes,
+            eventType: 'ALTERADA',
+            source: 'MODIFY_API',
+            previousStatus: localRes.status,
+            newStatus: updatedRes.status,
+            previousOpStatus: localRes.operationalStatus,
+            newOpStatus: updatedRes.operationalStatus,
+            reason: 'Alteração de número de voo (salvo localmente)',
+            metadata: { flightNumber: cleanFlight || null, savedLocally: true },
+          }).catch(() => {});
           return NextResponse.json({
             success: true,
             warning: 'O XRS da Europcar bloqueia alteração remota nesta reserva (reserva fechada/voucher), mas o número do voo foi salvo com sucesso no sistema local.',

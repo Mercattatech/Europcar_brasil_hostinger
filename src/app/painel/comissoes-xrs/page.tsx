@@ -110,6 +110,9 @@ interface ReservationRow {
   expectedMarkupBrl: number | null;
   diffPercentPoints: number | null;
   auditStatus: "POA_NO_MARKUP" | "NET_UNAVAILABLE" | "MATCH" | "DIVERGENT" | "NO_ADMIN_RECORD";
+  divergenceReasonCode?: string;
+  divergenceShortLabel?: string | null;
+  divergenceExplanation?: string | null;
   baseComissaoBrl: number | null;
   comissaoBrl: number;
   xrsBasePriceLocal: number | null;
@@ -217,8 +220,10 @@ export default function PainelComissoesXrsPage() {
     totalPages: number;
   }>({ page: 1, pageSize: 25, totalItems: 0, totalPages: 1 });
 
-  // Detalhes expansíveis XRS
+  // Detalhes expansíveis XRS e explicação de divergência
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [openDivergenceId, setOpenDivergenceId] = useState<string | null>(null);
+  const [showAuditHelp, setShowAuditHelp] = useState<boolean>(false);
 
   // Backfill histórico
   const [backfillCounts, setBackfillCounts] = useState<{
@@ -782,6 +787,44 @@ export default function PainelComissoesXrsPage() {
         </div>
       )}
 
+      {/* Card explicativo do ícone ⓘ no cabeçalho da auditoria */}
+      {showAuditHelp && (
+        <div className="bg-amber-950/35 border border-amber-700/50 rounded-xl p-4 text-xs text-gray-200 space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="font-semibold text-amber-300 flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold">
+                i
+              </span>
+              Por que o &quot;% Real&quot; pode divergir do &quot;% Setado&quot;?
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAuditHelp(false)}
+              className="text-gray-400 hover:text-white text-xs px-2 py-0.5 rounded border border-gray-700 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+          <p className="text-gray-300">
+            O <strong>Markup Real</strong> é sempre o dinheiro efetivo que ficou acima do custo XRS (<code>Cielo cobrada − BA Online XRS</code>), dividido pelo pacote total da locação. Ele pode ficar diferente do % atual do painel por 3 motivos normais:
+          </p>
+          <ul className="list-disc pl-5 space-y-1 text-gray-300">
+            <li>
+              <strong>1. Parte do Balcão sem markup:</strong> reservas onde os 25%/30% incidiram só sobre o valor pago <em>Online (BA)</em> — a parcela paga no balcão da Europcar entrou a 0%, derrubando a média sobre o pacote inteiro.
+            </li>
+            <li>
+              <strong>2. Extras opcionais e equipamentos locais a 0%:</strong> itens como cadeirinha, condutor adicional ou correntes de neve obrigatórias (SNOW-IT) são repassados sem margem comercial.
+            </li>
+            <li>
+              <strong>3. Regra por país, promoção ou câmbio do dia:</strong> margem específica configurada para aquele país/promoção na data da venda (diferente do % padrão geral), ou oscilação entre o valor fechado na Cielo e a resposta final do XRS.
+            </li>
+          </ul>
+          <p className="text-[11px] text-amber-200/80">
+            Clique no ícone <strong>ⓘ</strong> ao lado de qualquer reserva com ⚠ Diverge para ver o motivo e a conta exata daquela reserva.
+          </p>
+        </div>
+      )}
+
       {/* Tabela principal */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
@@ -794,7 +837,20 @@ export default function PainelComissoesXrsPage() {
                 <th className="py-3 px-3 text-right">Base onde Markup Aplicou</th>
                 <th className="py-3 px-3 text-right">Valor c/ Markup (Cliente)</th>
                 <th className="py-3 px-3 text-right">Markup Real Aplicado</th>
-                <th className="py-3 px-3 text-right">% Real × % Setado</th>
+                <th className="py-3 px-3 text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <span>% Real × % Setado</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAuditHelp((prev) => !prev)}
+                      title="Entender por que o % Real pode divergir do % Setado"
+                      aria-label="Explicar divergência percentual"
+                      className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-500/20 hover:bg-amber-500/40 text-amber-300 border border-amber-400/50 text-[10px] font-bold normal-case cursor-pointer"
+                    >
+                      i
+                    </button>
+                  </div>
+                </th>
                 <th className="py-3 px-3 text-right">Comissão ({rate}%)</th>
                 <th className="py-3 px-3">Valores XRS Separados</th>
               </tr>
@@ -1030,10 +1086,24 @@ export default function PainelComissoesXrsPage() {
                                 </span>
                               )}
                               {r.auditStatus === "DIVERGENT" && (
-                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-semibold">
-                                  ⚠ Diverge ({r.diffPercentPoints! >= 0 ? "+" : ""}
-                                  {r.diffPercentPoints?.toFixed(2)} p.p.)
-                                </span>
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOpenDivergenceId((prev) => (prev === r.id ? null : r.id))
+                                    }
+                                    title={r.divergenceExplanation || "Clique para ver por que diverge"}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-[10px] font-semibold cursor-pointer transition"
+                                  >
+                                    <span>
+                                      ⚠ Diverge ({r.diffPercentPoints! >= 0 ? "+" : ""}
+                                      {r.diffPercentPoints?.toFixed(2)} p.p.)
+                                    </span>
+                                    <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-400/50 text-[9px] font-bold">
+                                      i
+                                    </span>
+                                  </button>
+                                </div>
                               )}
                               {r.auditStatus === "NO_ADMIN_RECORD" && (
                                 <span className="inline-block px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 border border-gray-700 text-[10px]">
@@ -1087,6 +1157,58 @@ export default function PainelComissoesXrsPage() {
                           </div>
                         </td>
                       </tr>
+
+                      {/* Explicação simples do motivo de divergência da reserva */}
+                      {openDivergenceId === r.id && r.auditStatus === "DIVERGENT" && (
+                        <tr className="bg-amber-950/25 border-b border-amber-700/40">
+                          <td colSpan={9} className="px-4 py-3">
+                            <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 text-xs">
+                              <div className="space-y-1.5 max-w-3xl">
+                                <div className="flex items-center gap-2 font-semibold text-amber-300">
+                                  <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                                    i
+                                  </span>
+                                  <span>
+                                    Por que a reserva {r.resNumber || r.merchantOrderId} diverge:{" "}
+                                    {r.divergenceShortLabel || "Diferença de regra / base"}
+                                  </span>
+                                </div>
+                                <p className="text-gray-200 leading-relaxed">
+                                  {r.divergenceExplanation}
+                                </p>
+                              </div>
+
+                              <div className="bg-gray-950/80 border border-gray-800 rounded-lg p-2.5 text-[11px] text-gray-300 space-y-1 shrink-0 min-w-[260px]">
+                                <div className="font-semibold text-gray-200">Conferência rápida da conta:</div>
+                                <div>
+                                  Cielo ({fmtBrl(r.cieloPaidBrl)}) − BA Online ({fmtBrl(r.onlineDueBrl)}) ={" "}
+                                  <strong className="text-emerald-300">{fmtBrl(r.markupRealBrl)}</strong>
+                                </div>
+                                {r.onlineDueBrl !== null && r.onlineDueBrl > 0 && r.markupBeforeCouponBrl !== null && (
+                                  <div>
+                                    % só sobre o BA Online:{" "}
+                                    <strong className="text-blue-300">
+                                      {fmtPct((r.markupBeforeCouponBrl / r.onlineDueBrl) * 100)}
+                                    </strong>
+                                  </div>
+                                )}
+                                <div>
+                                  % sobre o pacote ({fmtBrl(r.markupBaseBrl)}):{" "}
+                                  <strong className="text-amber-300">{fmtPct(r.markupRealPercent)}</strong> · Setado:{" "}
+                                  <strong>{fmtPct(r.adminMarkupPercent)}</strong>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenDivergenceId(null)}
+                                  className="mt-1 text-[10px] text-gray-400 hover:text-white underline cursor-pointer"
+                                >
+                                  Fechar explicação
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
 
                       {/* Detalhes expansíveis: TODOS os valores vindos do XRS separados */}
                       {isOpen && (

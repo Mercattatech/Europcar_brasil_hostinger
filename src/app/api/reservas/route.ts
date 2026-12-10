@@ -26,6 +26,7 @@ import { dispatchReservationOutcome, upsertTrackingAttribution } from '@/lib/tra
 import { validateCoupon, type ValidateCouponResult } from '@/lib/coupon/validateCoupon';
 import { applyCoupon } from '@/lib/coupon/applyCoupon';
 import { isZeroExcessBooking } from '@/lib/europcar/protectionSummary';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 
 export const dynamic = 'force-dynamic';
 
@@ -1138,6 +1139,17 @@ export async function POST(request: Request) {
         });
         finalResNumber = localRes.resNumber;
         finalMerchantOrderId = localRes.merchantOrderId;
+
+        recordReservationEvent({
+          reservation: localRes,
+          eventType: paymentData.method === 'PIX' ? 'PIX_GERADO' : 'EMITIDA',
+          source: 'CHECKOUT',
+          newStatus: localRes.status,
+          newOpStatus: localRes.operationalStatus,
+          eventKey: `emit:${localRes.id}`,
+          reason: paymentData.method === 'PIX' ? 'Reserva iniciada com PIX pendente' : 'Reserva emitida no checkout',
+        }).catch(() => {});
+
          // Vincula a venda ao vendedor (link do cliente ou venda direta do vendedor logado)
          await registerSellerSale({ link: sellerLink, actor: sellerActor, resNumber: localRes.resNumber, merchantOrderId: localRes.merchantOrderId, paymentMethod: paymentData.method, amountInCents: paymentData.amountInCents || 0, bookingData, customerData });
 

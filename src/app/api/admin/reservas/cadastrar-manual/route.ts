@@ -7,6 +7,7 @@ import { executeXRSBooking } from '@/lib/europcar/bookXRS';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { isValidXRSDate, isValidXRSTime, isValidXRSStation, isValidXRSCategory } from '@/lib/europcar/validate';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 
 export const dynamic = 'force-dynamic';
 
@@ -187,6 +188,17 @@ export async function POST(req: Request) {
         },
       });
 
+      recordReservationEvent({
+        reservation: savedReservation,
+        eventType: 'ALTERADA',
+        source: 'MANUAL_BOOKING',
+        previousStatus: existingReservation.status,
+        newStatus: savedReservation.status,
+        previousOpStatus: existingReservation.operationalStatus,
+        newOpStatus: savedReservation.operationalStatus,
+        reason: 'Reserva atualizada/sobrescrita via cadastro manual admin',
+      }).catch(() => {});
+
       return NextResponse.json({
         success: true,
         action: 'updated',
@@ -249,6 +261,15 @@ export async function POST(req: Request) {
         gwError = err.message || 'Erro ao comunicar com o GreenWay Europcar';
       }
     }
+
+    recordReservationEvent({
+      reservation: savedReservation,
+      eventType: 'EMITIDA',
+      source: 'MANUAL_BOOKING',
+      newStatus: savedReservation.status,
+      newOpStatus: savedReservation.operationalStatus,
+      reason: gwSent ? 'Cadastro manual admin + emitida no GreenWay' : 'Cadastro manual no painel admin',
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,

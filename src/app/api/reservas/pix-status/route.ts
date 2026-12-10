@@ -6,6 +6,7 @@ import { acquirePixLock, releasePixLock } from '@/lib/pixLock';
 import { signConversionToken } from '@/lib/tracking/eventId';
 import { parseConsentState, getDefaultRestrictiveConsent } from '@/lib/tracking/consent';
 import { dispatchReservationOutcome } from '@/lib/tracking/dispatcher';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
@@ -171,7 +172,7 @@ export async function GET(request: Request) {
       const finalOpStatus = xrsStatus;
 
       await ensureXrsNetColumns().catch(() => {});
-      await prisma.localReservation.update({
+      const updatedReserva = await prisma.localReservation.update({
           where: { id: reservaLocal.id },
           data: {
               resNumber,
@@ -181,6 +182,18 @@ export async function GET(request: Request) {
               ...(xrsNetData || {}),
           }
       });
+
+      recordReservationEvent({
+        reservation: updatedReserva,
+        eventType: 'PIX_PAGO',
+        source: 'PIX_STATUS',
+        previousStatus: reservaLocal.status,
+        newStatus: finalStatus,
+        previousOpStatus: reservaLocal.operationalStatus,
+        newOpStatus: finalOpStatus,
+        eventKey: `pix_pago:${reservaLocal.id}`,
+        reason: isBookingOnRequest ? 'PIX pago (reserva ficou On-Request)' : 'PIX pago e reserva confirmada no XRS',
+      }).catch(() => {});
 
       console.log(`[pix-status] ✅ Reserva ${resNumber} atualizada para ${finalStatus} (opStatus: ${finalOpStatus})`);
 

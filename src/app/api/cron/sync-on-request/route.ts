@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import { callXRS } from '@/lib/europcar/xrsClient';
 import { escapeXml } from '@/lib/europcar/xmlEscape';
 import { buildEmailCurrencyVars } from '@/lib/receiptLocales';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -59,7 +60,18 @@ export async function GET(req: Request) {
         const isPrepaid = parsedData.paymentMethod === 'CREDIT' || parsedData.paymentMethod === 'PIX' || !!parsedData.cieloPaymentId || reserva.status === 'CONFIRMED_PREPAID';
         const targetStatus = isPrepaid ? 'CONFIRMED_PREPAID' : 'CONFIRMED_NON_PREPAID';
         if (isConfirmed) {
-          await prisma.localReservation.update({ where: { id: reserva.id }, data: { status: targetStatus, operationalStatus: statusCode || 'CF' } });
+          const updatedRes = await prisma.localReservation.update({ where: { id: reserva.id }, data: { status: targetStatus, operationalStatus: statusCode || 'CF' } });
+          recordReservationEvent({
+            reservation: updatedRes,
+            eventType: 'ON_REQUEST_APROVADA',
+            source: 'SYNC_ON_REQUEST',
+            previousStatus: reserva.status,
+            newStatus: targetStatus,
+            previousOpStatus: reserva.operationalStatus,
+            newOpStatus: statusCode || 'CF',
+            eventKey: `onreq:${reserva.id}:APPROVED`,
+            reason: 'Reserva On-Request aprovada pelo XRS',
+          }).catch(() => {});
           const totalBRL = reserva.amountInCents ? reserva.amountInCents / 100 : 0;
           const { sendTransactionalEmail } = await import('@/lib/emailService');
           // Variáveis completas (inclui LISTA_PROTECOES/LISTA_EXTRAS — proteções/franquias e acessórios
@@ -113,14 +125,26 @@ export async function GET(req: Request) {
               { callerCode: xrsConfig.callerCode, password: xrsConfig.password, action: 'cancelReservation', sourceFile: 'cron/sync-on-request' }
             );
           } catch(e) { console.error('[sync-on-request] cancel XRS falhou:', e); }
-          await prisma.localReservation.update({ where: { id: reserva.id }, data: { status: 'ON_REQUEST_REJECTED', operationalStatus: 'CC' } });
+          const updatedRes = await prisma.localReservation.update({ where: { id: reserva.id }, data: { status: 'ON_REQUEST_REJECTED', operationalStatus: 'CC' } });
+          const rejectReason = warnings.map((w: any) => w.warningDesc||'').filter(Boolean).join(', ')||'Item não disponível';
+          recordReservationEvent({
+            reservation: updatedRes,
+            eventType: 'ON_REQUEST_RECUSADA',
+            source: 'SYNC_ON_REQUEST',
+            previousStatus: reserva.status,
+            newStatus: 'ON_REQUEST_REJECTED',
+            previousOpStatus: reserva.operationalStatus,
+            newOpStatus: 'CC',
+            eventKey: `onreq:${reserva.id}:REJECTED`,
+            reason: rejectReason,
+          }).catch(() => {});
           const { sendTransactionalEmail } = await import('@/lib/emailService');
           await sendTransactionalEmail(parsedData.email, 'RESERVA_REJEITADA', {
             NOME: parsedData.nome||'', SOBRENOME: parsedData.sobrenome||'', EMAIL: parsedData.email||'',
             NUMERO_RESERVA: reserva.resNumber||'', CARRO: car.carCategorySample||booking.selectedCarName||car.carCategoryName||car.name||'',
             DATA_RETIRADA: fmtDate(booking.pickupDate||''), LOCAL_RETIRADA: booking.pickupStation||'',
             DATA_DEVOLUCAO: fmtDate(booking.returnDate||''), LOCAL_DEVOLUCAO: booking.returnStation||booking.pickupStation||'',
-            MOTIVO: warnings.map((w: any) => w.warningDesc||'').filter(Boolean).join(', ')||'Item não disponível',
+            MOTIVO: rejectReason,
           });
           console.log(`[sync-on-request] REJEITADA: ${reserva.resNumber}`);
           results.push({ resNumber: reserva.resNumber, status: 'REJECTED' });

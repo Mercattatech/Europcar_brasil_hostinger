@@ -283,4 +283,63 @@ test('Auditoria Markup Real — Exclui SNOW-IT (0% margem) da base onde o markup
   assert.equal(audit.markupRealBrl, 102.32);
   assert.equal(audit.markupRealPercent, 25.00);
   assert.equal(audit.auditStatus, 'MATCH');
+  assert.equal(audit.divergenceReasonCode, 'NONE');
+});
+
+test('Auditoria Markup Real — Explica divergência ONLINE_ONLY_MARKUP na reserva real 1209860939', () => {
+  // BA Online = 730,19; Balcão = 183,60; Cielo = 912,74; Markup Real = 182,55 (25% exato sobre 730,19)
+  const audit = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'CREDIT_CARD',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 913.79,
+    onlineDueBrl: 730.19,
+    counterDueBrl: 183.60,
+    cieloPaidBrl: 912.74,
+    noMarkupItemsBrl: 0,
+    adminMarkupPercent: 25,
+    couponDiscountBrl: 0,
+  });
+
+  assert.equal(audit.markupRealBrl, 182.55);
+  assert.equal(audit.markupRealPercent, 19.98);
+  assert.equal(audit.auditStatus, 'DIVERGENT');
+  assert.equal(audit.divergenceReasonCode, 'ONLINE_ONLY_MARKUP');
+  assert.ok(audit.divergenceShortLabel?.includes('Online'));
+  assert.ok(audit.divergenceExplanation?.includes('730,19'));
+});
+
+test('Auditoria Markup Real — Explica divergência EXTRAS_OR_SNOW_ZERO e HIGHER_THAN_SET_MARKUP', () => {
+  const lowerWithExtras = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'CREDIT_CARD',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 2607.74,
+    onlineDueBrl: 1983.22,
+    counterDueBrl: 624.52,
+    cieloPaidBrl: 2127.11,
+    noMarkupItemsBrl: 603.75,
+    adminMarkupPercent: 30,
+    couponDiscountBrl: 0,
+  });
+  assert.equal(lowerWithExtras.auditStatus, 'DIVERGENT');
+  assert.equal(lowerWithExtras.divergenceReasonCode, 'EXTRAS_OR_SNOW_ZERO');
+
+  const higher = computeRealMarkupAudit({
+    isPoa: false,
+    tipoPagamento: 'CREDIT_CARD',
+    status: 'CONFIRMED_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 1000.00,
+    onlineDueBrl: 1000.00,
+    counterDueBrl: 0,
+    cieloPaidBrl: 1300.00,
+    noMarkupItemsBrl: 0,
+    adminMarkupPercent: 25,
+    couponDiscountBrl: 0,
+  });
+  assert.equal(higher.auditStatus, 'DIVERGENT');
+  assert.equal(higher.divergenceReasonCode, 'HIGHER_THAN_SET_MARKUP');
 });

@@ -5,6 +5,7 @@ import prisma from '@/lib/prisma';
 import { executeXRSBooking } from '@/lib/europcar/bookXRS';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import { requireStepUp2FA } from '@/lib/security/twoFactor';
+import { recordReservationEvent } from '@/lib/reservations/recordReservationEvent';
 
 export const dynamic = 'force-dynamic';
 
@@ -141,7 +142,7 @@ export async function POST(request: Request) {
     } catch (_) { /* mantém parsedData original */ }
 
     await ensureXrsNetColumns().catch(() => {});
-    await prisma.localReservation.update({
+    const updatedRes = await prisma.localReservation.update({
       where: { id: reservaLocal.id },
       data: {
         resNumber: europcarResNumber,
@@ -150,6 +151,17 @@ export async function POST(request: Request) {
         ...(xrsNetData || {}),
       },
     });
+
+    recordReservationEvent({
+      reservation: updatedRes,
+      eventType: 'EMITIDA',
+      source: 'REENVIAR_XRS',
+      previousStatus: reservaLocal.status,
+      newStatus: updatedRes.status,
+      previousOpStatus: reservaLocal.operationalStatus,
+      newOpStatus: updatedRes.operationalStatus,
+      reason: `Reenvio ao XRS via painel admin (${session.user.email})`,
+    }).catch(() => {});
 
     console.log(`[reenviar-xrs] Sucesso: resNumber ${europcarResNumber} (${isOnRequest ? 'ON REQUEST' : 'CONFIRMADO'}) | Reserva ID: ${reservaLocal.id}`);
 

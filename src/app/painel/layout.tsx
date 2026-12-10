@@ -14,6 +14,7 @@ const menuGroups: NavGroup[] = [
       { href: "/painel", label: "Dashboard", icon: "📊" },
       { href: "/painel/reservas", label: "Reservas", icon: "📋" },
       { href: "/painel/relatorios", label: "Relatórios", icon: "📑" },
+      { href: "/painel/movimentacoes", label: "Base de Movimentações", icon: "📒" },
       { href: "/painel/jornada", label: "Jornada do Cliente", icon: "🗺️" },
       { href: "/painel/analytics", label: "Analytics & Insights", icon: "📈" },
    ] },
