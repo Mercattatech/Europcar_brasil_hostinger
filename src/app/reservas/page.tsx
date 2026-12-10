@@ -221,6 +221,100 @@ export default function MeuPerfil() {
   const [cancelling, setCancelling]       = useState(false);
   const [cancelMsg, setCancelMsg]         = useState('');
 
+  // Extras pós-emissão (pagos no balcão)
+  const [extrasTarget, setExtrasTarget] = useState<{ resNumber: string; email?: string; car?: string; pickupStation?: string } | null>(null);
+  const [extrasLoading, setExtrasLoading] = useState(false);
+  const [extrasError, setExtrasError] = useState('');
+  const [extrasData, setExtrasData] = useState<any>(null);
+  const [selectedExtraQty, setSelectedExtraQty] = useState<Record<string, number>>({});
+  const [savingExtras, setSavingExtras] = useState(false);
+  const [extrasMsg, setExtrasMsg] = useState('');
+
+  const openExtrasModal = async (target: { resNumber: string; email?: string; car?: string; pickupStation?: string }) => {
+    setExtrasTarget(target);
+    setExtrasLoading(true);
+    setExtrasError('');
+    setExtrasData(null);
+    setSelectedExtraQty({});
+    setExtrasMsg('');
+    try {
+      const res = await fetch('/api/europcar/reservationExtras', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resNumber: target.resNumber,
+          email: target.email || searchEmail.trim() || session?.user?.email || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao carregar extras disponíveis.');
+      setExtrasData(data);
+      const initQty: Record<string, number> = {};
+      for (const item of data.availableEquipment || []) {
+        initQty[item.code] = item.currentQty || 0;
+      }
+      setSelectedExtraQty(initQty);
+    } catch (err: any) {
+      setExtrasError(err?.message || 'Erro ao consultar extras.');
+    } finally {
+      setExtrasLoading(false);
+    }
+  };
+
+  const handleSaveExtras = async () => {
+    if (!extrasTarget?.resNumber || !extrasData) return;
+    setSavingExtras(true);
+    setExtrasMsg('');
+    try {
+      const available: any[] = extrasData.availableEquipment || [];
+      const equipmentList = available
+        .filter((item) => (selectedExtraQty[item.code] || 0) > 0)
+        .map((item) => ({
+          code: item.code,
+          qty: selectedExtraQty[item.code] || 0,
+          name: item.name,
+          icon: item.icon,
+          price: item.priceLocal,
+          priceBRL: item.priceBRL,
+          totalBRL: item.totalBRL,
+          currency: item.currency || extrasData.currency || 'EUR',
+        }));
+
+      const res = await fetch('/api/europcar/modifyReservation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resNumber: extrasTarget.resNumber,
+          email: extrasTarget.email || searchEmail.trim() || session?.user?.email || undefined,
+          equipmentList,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setExtrasMsg('✅ Extras incluídos na reserva com sucesso! Você receberá o comprovante atualizado por e-mail.');
+        loadReservas();
+        // Atualiza lista local dentro do modal para refletir as quantidades recém-salvas
+        setExtrasData((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                availableEquipment: (prev.availableEquipment || []).map((it: any) => ({
+                  ...it,
+                  currentQty: selectedExtraQty[it.code] ?? it.currentQty ?? 0,
+                })),
+              }
+            : prev
+        );
+      } else {
+        setExtrasMsg(`❌ Erro: ${data.error || data.returnCode || 'A Europcar não permitiu incluir estes itens on-line.'}`);
+      }
+    } catch (err: any) {
+      setExtrasMsg(`❌ ${err?.message || 'Erro ao incluir extras.'}`);
+    } finally {
+      setSavingExtras(false);
+    }
+  };
+
   // Voucher modal (Espelho 100% idêntico ao e-mail)
   const [voucherTarget, setVoucherTarget] = useState<Reserva | null>(null);
   const [voucherMirrorHtml, setVoucherMirrorHtml] = useState<string>('');
@@ -568,6 +662,202 @@ export default function MeuPerfil() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Extras Modal (Incluir itens pagos no balcão após emissão) ── */}
+      {extrasTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => setExtrasTarget(null)}
+        >
+          <div
+            className="relative bg-gray-900 border border-emerald-700/40 rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-gray-950 border-b border-gray-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-white font-bold text-base sm:text-lg flex items-center gap-2">
+                  <span>🍼</span> Incluir Extras na Reserva (Pagamento no Balcão)
+                </h3>
+                <p className="text-gray-400 text-xs mt-0.5">
+                  Reserva <span className="font-mono text-emerald-400 font-bold">#{extrasTarget.resNumber}</span>
+                  {extrasTarget.car ? ` · ${extrasTarget.car}` : ''}
+                </p>
+              </div>
+              <button
+                onClick={() => setExtrasTarget(null)}
+                className="bg-gray-800 hover:bg-gray-700 text-gray-300 font-bold px-3 py-1.5 rounded-xl text-xs"
+              >
+                ✕ Fechar
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              <div className="bg-emerald-950/50 border border-emerald-700/40 rounded-xl p-3.5 text-xs text-emerald-200 leading-relaxed">
+                <strong>💡 Como funciona:</strong> os itens adicionados aqui (ex.: cadeirinha de bebê, bebê conforto, booster, GPS ou condutor adicional) são incluídos diretamente na sua reserva e <strong>pagos somente no balcão da loja na retirada</strong>. O valor já pago on-line não é alterado nem cancelado.
+              </div>
+
+              {extrasLoading ? (
+                <div className="py-10 flex flex-col items-center justify-center gap-3 text-gray-400 text-sm">
+                  <div className="w-7 h-7 border-2 border-[#008d36] border-t-transparent rounded-full animate-spin" />
+                  Consultando extras disponíveis na estação Europcar...
+                </div>
+              ) : extrasError ? (
+                <div className="bg-red-900/20 border border-red-700/40 rounded-xl p-4 text-red-300 text-sm">
+                  {extrasError}
+                </div>
+              ) : extrasData ? (
+                <>
+                  {!extrasData.isModifiable && (
+                    <div className="bg-amber-900/30 border border-amber-600/40 rounded-xl p-3.5 text-xs text-amber-200">
+                      ⚠️ {extrasData.reason || 'Esta reserva não aceita alterações on-line.'}
+                    </div>
+                  )}
+
+                  {(extrasData.availableEquipment || []).length === 0 ? (
+                    <div className="bg-gray-800/60 border border-gray-700 rounded-xl p-5 text-center text-sm text-gray-300">
+                      Nenhum equipamento extra opcional retornado pela estação para esta categoria/período. Entre em contato com nossa central caso precise solicitar algum item especial.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(extrasData.availableEquipment || []).map((item: any) => {
+                        const cur = item.currentQty || 0;
+                        const qty = selectedExtraQty[item.code] ?? cur;
+                        const addedDelta = Math.max(0, qty - cur);
+                        return (
+                          <div
+                            key={item.code}
+                            className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                              qty > cur
+                                ? 'bg-emerald-950/40 border-emerald-500/50'
+                                : cur > 0
+                                  ? 'bg-gray-800/80 border-gray-600/60'
+                                  : 'bg-gray-800/40 border-gray-700/60'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-lg leading-none">{item.icon || '📦'}</span>
+                                <span className="text-sm font-bold text-white">{item.name}</span>
+                                <span className="text-[10px] font-mono bg-gray-900 text-gray-400 px-1.5 py-0.5 rounded border border-gray-700">
+                                  {item.code}
+                                </span>
+                                {cur > 0 && (
+                                  <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                                    Já incluído ({cur}x)
+                                  </span>
+                                )}
+                                {item.onRequest && (
+                                  <span className="text-[10px] font-bold bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full">
+                                    Sob consulta
+                                  </span>
+                                )}
+                              </div>
+                              {item.description && (
+                                <p className="text-xs text-gray-400 mt-1">{item.description}</p>
+                              )}
+                              <div className="text-xs text-emerald-300 font-semibold mt-1">
+                                {item.totalLocal > 0
+                                  ? `Balcão: ${item.currency} ${Number(item.totalLocal).toFixed(2).replace('.', ',')}`
+                                  : item.priceLocal > 0
+                                    ? `Balcão: ${item.currency} ${Number(item.priceLocal).toFixed(2).replace('.', ',')}${item.per === 'R' ? '/locação' : '/dia'}`
+                                    : 'Valor informado no balcão'}
+                                {item.totalBRL > 0 && item.currency !== 'BRL' && (
+                                  <span className="text-gray-400 font-normal ml-1.5">
+                                    (~R$ {Number(item.totalBRL).toFixed(2).replace('.', ',')}{addedDelta > 1 ? ` / un.` : ''})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                              <button
+                                type="button"
+                                disabled={!extrasData.isModifiable || qty <= cur || savingExtras}
+                                onClick={() =>
+                                  setSelectedExtraQty((p) => ({ ...p, [item.code]: Math.max(cur, (p[item.code] ?? cur) - 1) }))
+                                }
+                                className="w-8 h-8 rounded-lg bg-gray-800 hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center border border-gray-600"
+                              >
+                                −
+                              </button>
+                              <span className="w-7 text-center font-mono font-bold text-white text-sm">{qty}</span>
+                              <button
+                                type="button"
+                                disabled={!extrasData.isModifiable || qty >= (item.maxQty || 3) || savingExtras}
+                                onClick={() =>
+                                  setSelectedExtraQty((p) => ({ ...p, [item.code]: Math.min(item.maxQty || 3, (p[item.code] ?? cur) + 1) }))
+                                }
+                                className="w-8 h-8 rounded-lg bg-[#008d36] hover:bg-[#007530] disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              {extrasMsg && (
+                <div className={`rounded-xl p-3.5 text-sm font-medium ${extrasMsg.startsWith('✅') ? 'bg-emerald-950/60 border border-emerald-600/40 text-emerald-300' : 'bg-red-950/60 border border-red-600/40 text-red-300'}`}>
+                  {extrasMsg}
+                </div>
+              )}
+            </div>
+
+            {(() => {
+              const addedItems = (extrasData?.availableEquipment || []).filter(
+                (it: any) => (selectedExtraQty[it.code] ?? it.currentQty ?? 0) > (it.currentQty || 0)
+              );
+              const addedEstLocal = addedItems.reduce(
+                (acc: number, it: any) => acc + ((it.totalLocal || it.priceLocal || 0) * ((selectedExtraQty[it.code] || 0) - (it.currentQty || 0))),
+                0
+              );
+              return (
+                <div className="px-6 py-4 bg-gray-950 border-t border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-gray-400">
+                    {addedItems.length > 0 ? (
+                      <>
+                        <span className="text-emerald-300 font-bold">{addedItems.length} tipo(s) de extra(s) adicionado(s)</span>
+                        {addedEstLocal > 0 && extrasData?.currency && (
+                          <span className="ml-1.5 text-gray-300">
+                            (estimado no balcão: +{extrasData.currency} {addedEstLocal.toFixed(2).replace('.', ',')})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      'Selecione os itens acima com o botão "+" para incluir.'
+                    )}
+                  </div>
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setExtrasTarget(null)}
+                      className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 font-medium rounded-xl text-sm"
+                    >
+                      Fechar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!extrasData?.isModifiable || addedItems.length === 0 || savingExtras}
+                      onClick={handleSaveExtras}
+                      className="px-5 py-2 bg-[#008d36] hover:bg-[#007530] disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm flex items-center gap-2"
+                    >
+                      {savingExtras ? (
+                        <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Salvando no XRS...</>
+                      ) : (
+                        'Confirmar Inclusão na Reserva'
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1080,6 +1370,17 @@ export default function MeuPerfil() {
                                   {!rentalState.isPickedUpOrReturned ? (
                                     <>
                                       <button
+                                        onClick={() => openExtrasModal({
+                                          resNumber: r.resNumber!,
+                                          email: r.email || session?.user?.email || undefined,
+                                          car: r.car,
+                                          pickupStation: r.pickupStation,
+                                        })}
+                                        className="flex items-center justify-center gap-1.5 px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-bold rounded-lg transition-all"
+                                      >
+                                        🍼 Incluir Extras (Balcão)
+                                      </button>
+                                      <button
                                         onClick={() => setConfirmModifyTarget(r)}
                                         className="flex items-center justify-center gap-1.5 px-3 py-1.5 bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-400 text-xs font-bold rounded-lg transition-all"
                                       >
@@ -1255,13 +1556,25 @@ export default function MeuPerfil() {
                         <p className="text-amber-300/80 mt-1">Esta locação já foi iniciada ou concluída.</p>
                       </div>
                     ) : !searchResult.cancelled && (
-                      <button
-                        id="searchResultCancel"
-                        onClick={() => { setCancelMsg(''); setCancelTarget({ resNumber: searchResult.resNumber } as Reserva); }}
-                        className="flex-1 bg-red-600/90 hover:bg-red-500 text-white font-bold py-2.5 rounded-xl text-sm transition-colors"
-                      >
-                        Cancelar esta reserva
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openExtrasModal({
+                            resNumber: searchResult.resNumber,
+                            email: searchEmail.trim() || session?.user?.email || undefined,
+                          })}
+                          className="flex-1 bg-amber-600/90 hover:bg-amber-500 text-white font-bold py-2.5 px-3 rounded-xl text-sm transition-colors"
+                        >
+                          🍼 Incluir Extras (Balcão)
+                        </button>
+                        <button
+                          id="searchResultCancel"
+                          onClick={() => { setCancelMsg(''); setCancelTarget({ resNumber: searchResult.resNumber } as Reserva); }}
+                          className="flex-1 bg-red-600/90 hover:bg-red-500 text-white font-bold py-2.5 rounded-xl text-sm transition-colors"
+                        >
+                          Cancelar esta reserva
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

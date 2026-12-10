@@ -1063,6 +1063,12 @@ test('driverDocument: normaliza CPF e Passaporte estrangeiro com segurança', ()
 
   const docEmpty = normalizeDriverDocument({});
   assert.equal(docEmpty.xrsDocNumber, '');
+
+  const docBalcaoSemDocumento = normalizeDriverDocument({ documentType: 'CPF', cpf: '', passport: '' });
+  assert.equal(docBalcaoSemDocumento.cpfDigits, '');
+  assert.equal(docBalcaoSemDocumento.passportCode, '');
+  assert.equal(docBalcaoSemDocumento.xrsDocNumber, '');
+  assert.equal(docBalcaoSemDocumento.displayDocument, '');
 });
 
 test('buildCieloCustomer: Cartão aceita passaporte sem Identity e PIX exige CPF válido', () => {

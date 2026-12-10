@@ -1329,7 +1329,12 @@ export default function CheckoutPage() {
     }
     setEmailError("");
 
-    if (documentType === "PASSPORT" && passport.trim().length < 4) {
+    const isDocumentRequired = paymentMethod === "PIX" || paymentMethod === "CREDIT";
+    if (isDocumentRequired && documentType === "CPF" && cpf.replace(/\D/g, "").length < 11) {
+      alert("Por favor, informe um CPF válido com 11 dígitos.");
+      return;
+    }
+    if (documentType === "PASSPORT" && ((isDocumentRequired && passport.trim().length < 4) || (passport.trim().length > 0 && passport.trim().length < 4))) {
       alert("Por favor, informe um número de passaporte válido.");
       return;
     }
@@ -1972,6 +1977,9 @@ export default function CheckoutPage() {
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-bold text-gray-700">
                       {documentType === "CPF" ? "CPF" : "Passaporte"}
+                      {paymentMethod === "BALCAO" && (
+                        <span className="text-gray-400 font-normal ml-1">(Opcional no balcão)</span>
+                      )}
                     </label>
                     <div className="inline-flex rounded border border-gray-200 bg-gray-50 p-0.5 text-[11px]">
                       <button
@@ -1992,7 +2000,7 @@ export default function CheckoutPage() {
                   </div>
                   {documentType === "CPF" ? (
                     <input
-                      required
+                      required={paymentMethod === "PIX" || paymentMethod === "CREDIT"}
                       value={cpf}
                       onChange={e => setCpf(e.target.value)}
                       className="w-full border rounded p-3 outline-none focus:border-[#008d36]"
@@ -2001,14 +2009,16 @@ export default function CheckoutPage() {
                   ) : (
                     <>
                       <input
-                        required
+                        required={paymentMethod === "PIX" || paymentMethod === "CREDIT"}
                         value={passport}
                         onChange={e => setPassport(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 20))}
                         className="w-full border rounded p-3 outline-none focus:border-[#008d36] uppercase"
                         placeholder="Ex: AB123456"
                       />
                       <span className="block text-[10px] text-gray-500 mt-1">
-                        Sem CPF? Informe o passaporte (pagamento via Cartão de Crédito).
+                        {paymentMethod === "BALCAO"
+                          ? "Opcional para pagamento no balcão — você pode apresentar o documento na retirada."
+                          : "Sem CPF? Informe o passaporte (pagamento via Cartão de Crédito)."}
                       </span>
                     </>
                   )}
