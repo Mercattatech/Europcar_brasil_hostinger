@@ -393,11 +393,20 @@ export function pickBestMatchingPromotion(
   };
 }
 
+export function parseXrsDiscountRate(raw: string | number | null | undefined): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const cleaned = String(raw).replace(/%/g, '').replace(',', '.').trim();
+  const n = Number.parseFloat(cleaned);
+  if (!Number.isFinite(n) || n <= 0 || n >= 100) return null;
+  return round2(n);
+}
+
 export function computePoaPromoComparison(params: {
   regularBRL: number;
   regularLocal: number;
   promoBRL: number;
   promoLocal: number;
+  xrsDiscountRate?: string | number | null;
 }): {
   regularBRL: number;
   regularLocal: number;
@@ -406,15 +415,38 @@ export function computePoaPromoComparison(params: {
   savingsBRL: number;
   savingsLocal: number;
   actualDiscountPct: number;
+  xrsDiscountPct: number | null;
   hasDiscount: boolean;
 } {
   const regularBRL = round2(Math.max(0, Number(params.regularBRL) || 0));
   const regularLocal = round2(Math.max(0, Number(params.regularLocal) || 0));
   const promoBRL = round2(Math.max(0, Number(params.promoBRL) || 0));
   const promoLocal = round2(Math.max(0, Number(params.promoLocal) || 0));
+  const xrsDiscountPct = parseXrsDiscountRate(params.xrsDiscountRate);
 
   const rawSavingsBRL = regularBRL > 0 && promoBRL > 0 ? round2(Math.max(0, regularBRL - promoBRL)) : 0;
   const rawSavingsLocal = regularLocal > 0 && promoLocal > 0 ? round2(Math.max(0, regularLocal - promoLocal)) : 0;
+
+  if (rawSavingsBRL <= 0.01 && rawSavingsLocal <= 0.01 && xrsDiscountPct !== null && (promoBRL > 0 || promoLocal > 0)) {
+    const factor = 1 - xrsDiscountPct / 100;
+    if (factor > 0) {
+      const derivedRegBRL = promoBRL > 0 ? round2(promoBRL / factor) : regularBRL;
+      const derivedRegLocal = promoLocal > 0 ? round2(promoLocal / factor) : regularLocal;
+      const savingsBRL = promoBRL > 0 ? round2(Math.max(0, derivedRegBRL - promoBRL)) : 0;
+      const savingsLocal = promoLocal > 0 ? round2(Math.max(0, derivedRegLocal - promoLocal)) : 0;
+      return {
+        regularBRL: derivedRegBRL,
+        regularLocal: derivedRegLocal,
+        promoBRL,
+        promoLocal,
+        savingsBRL,
+        savingsLocal,
+        actualDiscountPct: xrsDiscountPct,
+        xrsDiscountPct,
+        hasDiscount: savingsBRL > 0.01 || savingsLocal > 0.01,
+      };
+    }
+  }
 
   const pct =
     regularBRL > 0 && rawSavingsBRL > 0.01
@@ -431,6 +463,7 @@ export function computePoaPromoComparison(params: {
     savingsBRL: rawSavingsBRL,
     savingsLocal: rawSavingsLocal,
     actualDiscountPct: pct,
+    xrsDiscountPct,
     hasDiscount: rawSavingsBRL > 0.01 || rawSavingsLocal > 0.01,
   };
 }

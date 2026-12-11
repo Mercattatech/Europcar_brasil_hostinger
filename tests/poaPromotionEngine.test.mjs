@@ -6,8 +6,10 @@ import {
   isForbiddenEtoCid,
   isPromotionEligibleForSearch,
   normalizePromotionRules,
+  parseXrsDiscountRate,
   pickBestMatchingPromotion,
 } from '../src/lib/promotions/poaPromotionEngine.ts';
+import { resolveXrsFuelInfo } from '../src/lib/europcar/fuelLabel.ts';
 
 test('isForbiddenEtoCid bloqueia estritamente os CIDs ETO 56935466 e 56935495', () => {
   assert.equal(isForbiddenEtoCid('56935466'), true);
@@ -198,5 +200,69 @@ test('inferência de país pela estação (LIST01 -> PT) e nomes de país + vig�
       now: new Date('2026-12-11T03:01:00.000Z'),
     }),
     false
+  );
+});
+
+test('desconto real XRS (57269673 vs 55138134 com discountRate="10%") e fallback via discountRate', () => {
+  assert.equal(parseXrsDiscountRate('10%'), 10);
+  assert.equal(parseXrsDiscountRate('12,5%'), 12.5);
+  assert.equal(parseXrsDiscountRate(''), null);
+
+  // Comparação real obtida na XRS (LIST01 17/12 -> 24/12, CITROEN C3 EDMR)
+  const cmpReal = computePoaPromoComparison({
+    regularBRL: 849.59,
+    regularLocal: 133.27,
+    promoBRL: 764.68,
+    promoLocal: 119.95,
+    xrsDiscountRate: '10%',
+  });
+  assert.equal(cmpReal.hasDiscount, true);
+  assert.equal(cmpReal.savingsBRL, 84.91);
+  assert.equal(cmpReal.savingsLocal, 13.32);
+  assert.equal(cmpReal.actualDiscountPct, 9.99);
+  assert.equal(cmpReal.xrsDiscountPct, 10);
+
+  // Se o baseline já veio com o mesmo valor, usa o discountRate oficial da XRS para derivar a economia
+  const cmpFallback = computePoaPromoComparison({
+    regularBRL: 764.68,
+    regularLocal: 119.95,
+    promoBRL: 764.68,
+    promoLocal: 119.95,
+    xrsDiscountRate: '10%',
+  });
+  assert.equal(cmpFallback.hasDiscount, true);
+  assert.equal(cmpFallback.actualDiscountPct, 10);
+  assert.equal(cmpFallback.regularBRL, 849.64);
+  assert.equal(cmpFallback.savingsBRL, 84.96);
+});
+
+test('resolveXrsFuelInfo classifica Gasolina (UL), Diesel (DS), Elétrico (EL), Híbrido e Plug-in sem inventar', () => {
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'UL', acrissCode: 'EDMR', carCategoryType: 'Eco-responsable', carCategorySample: 'CITROEN C3' }),
+    { label: 'Gasolina', kind: 'gasoline' }
+  );
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'DS', acrissCode: 'CDMD', carCategoryType: 'Eco-responsable', carCategorySample: 'FIAT TIPO DIESEL' }),
+    { label: 'Diesel', kind: 'diesel' }
+  );
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'EL', acrissCode: 'UDAE', carCategoryType: 'Electric', carCategorySample: 'TESLA MODEL 3' }),
+    { label: 'Elétrico', kind: 'electric' }
+  );
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'UL', acrissCode: 'CDAH', carCategoryType: 'Hybrid', carCategorySample: 'TOYOTA COROLLA HYBRID AUTOMATIC' }),
+    { label: 'Híbrido', kind: 'hybrid' }
+  );
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'UL', acrissCode: 'IFAI', carCategoryType: 'Hybrid', carCategorySample: 'CITROËN C5 AIRCROSS PHEV' }),
+    { label: 'Híbrido Plug-in', kind: 'plugin_hybrid' }
+  );
+  assert.deepEqual(
+    resolveXrsFuelInfo({ fuelTypeCode: 'DS', acrissCode: 'UDAH', carCategoryType: 'Hybrid', carCategorySample: 'AUDI A5 SPORTBACK HYBRID AUTOMATIC' }),
+    { label: 'Híbrido Diesel', kind: 'hybrid' }
+  );
+  assert.equal(
+    resolveXrsFuelInfo({ fuelTypeCode: '', acrissCode: 'CDMR', carCategoryType: '', carCategorySample: 'FORD FOCUS' }),
+    null
   );
 });

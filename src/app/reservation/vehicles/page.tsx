@@ -9,6 +9,7 @@ import { LanguageSelector, useLanguage } from "@/lib/i18n/LanguageContext";
 import { parsePayerList, type PayerSplit } from "@/lib/europcar/parsePayerList";
 import { computeEtoTotalWithMargin, extractMandatorySnowChainsFromInsurances, round2 } from "@/lib/europcar/paymentSplit";
 import { DEFAULT_POA_CID, SECONDARY_POA_CID } from "@/lib/europcar/xrsClient";
+import { resolveXrsFuelInfo, type FuelBadgeKind } from "@/lib/europcar/fuelLabel";
 import { calculateRentalDays, formatRentalDays } from "@/lib/europcar/rentalDuration";
 import {
   calculateCouponDiscount,
@@ -19,6 +20,7 @@ import {
 import {
   buildDefaultBannerText,
   computePoaPromoComparison,
+  inferCountryFromStationCode,
   pickBestMatchingPromotion,
   type AppliedPoaPromoSummary,
   type PoaPromotionRecord,
@@ -167,20 +169,16 @@ function EquipmentVisual({ code, icon }: { code: string; icon?: string }) {
   return <span className="text-2xl">{icon || '📦'}</span>;
 }
 
-// Helper: traduz o fuelTypeCode da XRS SEM inventar valor.
-// Código desconhecido → null (tag não é exibida) — nunca assume "Gasolina" por padrão.
-const getFuelLabel = (raw: any): string | null => {
-  const c = (raw ?? '').toString().trim().toUpperCase();
-  if (!c) return null;
-  if (['E', 'C', 'B', 'ELE', 'ELEC', 'ELECTRIC', 'ELECTRICO', 'ELÉTRICO', 'EV', 'BEV'].includes(c)) return 'Elétrico';
-  if (['I', 'PHEV', 'PLUGIN', 'PLUG-IN', 'PLUG-IN HYBRID'].includes(c)) return 'Híbrido plug-in';
-  if (['H', 'HYB', 'HYBRID', 'HIBRIDO', 'HÍBRIDO', 'HEV'].includes(c)) return 'Híbrido';
-  if (['D', 'Q', 'DIE', 'DIESEL'].includes(c)) return 'Diesel';
-  if (['P', 'V', 'Z', 'G', 'UL', 'ULP', 'UNL', 'PET', 'PETROL', 'GASOLINE', 'GASOLINA', 'UNLEADED'].includes(c)) return 'Gasolina';
-  if (['L', 'S', 'LPG', 'GPL', 'GLP'].includes(c)) return 'GLP';
-  if (['U', 'X', 'ETHANOL', 'ETANOL', 'FLEX', 'F', 'M'].includes(c)) return 'Flex';
-  if (['A', 'HYDROGEN', 'H2'].includes(c)) return 'Hidrogênio';
-  return null;
+// Estilo visual por tipo de combustível real da XRS (resolveXrsFuelInfo)
+const FUEL_BADGE_CLASSES: Record<FuelBadgeKind, string> = {
+  electric: "bg-emerald-50 text-emerald-700 border border-emerald-200",
+  plugin_hybrid: "bg-teal-50 text-teal-700 border border-teal-200",
+  hybrid: "bg-teal-50 text-teal-700 border border-teal-200",
+  diesel: "bg-amber-50 text-amber-800 border border-amber-200",
+  gasoline: "bg-blue-50 text-blue-700",
+  flex: "bg-sky-50 text-sky-700",
+  lpg: "bg-indigo-50 text-indigo-700",
+  hydrogen: "bg-cyan-50 text-cyan-700",
 };
 
 // Helper: detecta se um item (seguro, taxa ou equipamento) representa correntes para neve (ex: Snow chains Italy)
@@ -718,19 +716,28 @@ function VehiclesContent() {
       const poaCID2 = SECONDARY_POA_CID;
       const etoCID = '56935466'; // ETO Líquido (Com Excesso) — desconto maior
 
-      const catRes = await fetch("/api/europcar/getCarCategories", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          pickupStation, 
-          returnStation: returnStation || pickupStation, 
-          pickupDate, 
-          returnDate, 
-          pickupTime, 
-          returnTime,
-          contractID: effectiveContractID || poaCID
+      const [catRes, fetchedPromos] = await Promise.all([
+        fetch("/api/europcar/getCarCategories", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pickupStation,
+            returnStation: returnStation || pickupStation,
+            pickupDate,
+            returnDate,
+            pickupTime,
+            returnTime,
+            contractID: effectiveContractID || poaCID,
+          }),
         }),
-      });
+        fetch("/api/promotions", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : []))
+          .then((d) => (Array.isArray(d) ? (d as PoaPromotionRecord[]) : []))
+          .catch(() => [] as PoaPromotionRecord[]),
+      ]);
+      if (fetchedPromos.length > 0) {
+        setPoaPromotions(fetchedPromos);
+      }
       const catData = await catRes.json();
 
       // Check for One-Way restriction error
@@ -795,17 +802,36 @@ function VehiclesContent() {
       // Skip ETO fetches for Brazilian stations (Brazil = POA only)
       const isBrazilStation = stationCountry === 'BR' || pickupStation.startsWith('BR');
 
+      // Se houver promoção POA ativa elegível na busca (ou promoção usando o CID secundário),
+      // mantemos inicialmente a tarifa pública POA (57269673) como baseline para o cliente
+      // ver e aplicar o desconto real da XRS apenas ao clicar na faixa.
+      const hasEligibleBannerPromo =
+        !effectiveContractID &&
+        Boolean(
+          pickBestMatchingPromotion(fetchedPromos, {
+            pickupStation,
+            stationCountry: stationCountry || inferCountryFromStationCode(pickupStation),
+            pickupDate,
+            returnDate,
+            durationDays: bookingDurationDays,
+          }).best
+        );
+      const deferSecondaryPoaCid = hasEligibleBannerPromo;
+
       const fetchPoa1 = fetch("/api/europcar/getMultipleRates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(ratesBody(effectiveContractID || poaCID)),
       });
 
-      const fetchPoa2 = effectiveContractID ? Promise.resolve(null) : fetch("/api/europcar/getMultipleRates", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(ratesBody(poaCID2)),
-      }).catch(() => null);
+      const fetchPoa2 =
+        effectiveContractID || deferSecondaryPoaCid
+          ? Promise.resolve(null)
+          : fetch("/api/europcar/getMultipleRates", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(ratesBody(poaCID2)),
+            }).catch(() => null);
 
       const [poaRatesRes1, poaRatesRes2, etoRatesRes, etoZeroRatesRes] = await Promise.all([
         fetchPoa1,
@@ -968,30 +994,30 @@ function VehiclesContent() {
             const maxAgeForCountry = ageLimit.maxAgeForCountry || '';
             const minLicencePeriod = ageLimit.minLicencePeriod || '';
 
-            // Build specs from the reservationRate attributes directly (all fields come from API)
+            // Build specs from the reservationRate attributes directly (fallback to catDetailsMap when empty)
+            const catSpecFallback = specsMap[attrs.carCategoryCode] || {};
             const specsFromRate = {
-              carCategorySeats:           attrs.carCategorySeats || '',
-              carCategoryDoors:           attrs.carCategoryDoors || '',
-              carCategoryAirCond:         attrs.carCategoryAirCond || '',
-              carCategoryAutomatic:       attrs.carCategoryAutomatic || '',
-              carCategoryBaggageQuantity: attrs.carCategoryBaggageQuantity || '',
-              carCategoryPowerHP:         attrs.carCategoryPowerHP || '',
-              carCategoryPowerKW:         attrs.carCategoryPowerKW || '',
-              carCategoryCO2Quantity:     attrs.carCategoryCO2Quantity || '',
-              carCategoryType:            attrs.carCategoryType || '',
-              carCategoryFuelType:        attrs.fuelTypeCode || '',
-              carCategoryModelHeight:     attrs.carCategoryModelHeight || '',
-              carCategoryModelLength:     attrs.carCategoryModelLength || '',
-              carCategoryModelWidth:      attrs.carCategoryModelWidth || '',
-              carCategoryModelGuaranteed: attrs.carCategoryModelGuaranteed || '',
+              carCategorySeats:           attrs.carCategorySeats || catSpecFallback.carCategorySeats || '',
+              carCategoryDoors:           attrs.carCategoryDoors || catSpecFallback.carCategoryDoors || '',
+              carCategoryAirCond:         attrs.carCategoryAirCond || catSpecFallback.carCategoryAirCond || '',
+              carCategoryAutomatic:       attrs.carCategoryAutomatic || catSpecFallback.carCategoryAutomatic || '',
+              carCategoryBaggageQuantity: attrs.carCategoryBaggageQuantity || catSpecFallback.carCategoryBaggageQuantity || '',
+              carCategoryPowerHP:         attrs.carCategoryPowerHP || catSpecFallback.carCategoryPowerHP || '',
+              carCategoryPowerKW:         attrs.carCategoryPowerKW || catSpecFallback.carCategoryPowerKW || '',
+              carCategoryCO2Quantity:     attrs.carCategoryCO2Quantity || catSpecFallback.carCategoryCO2Quantity || '',
+              carCategoryType:            attrs.carCategoryType || catSpecFallback.carCategoryType || '',
+              carCategoryFuelType:        attrs.fuelTypeCode || catSpecFallback.fuelTypeCode || '',
+              carCategoryModelHeight:     attrs.carCategoryModelHeight || catSpecFallback.carCategoryModelHeight || '',
+              carCategoryModelLength:     attrs.carCategoryModelLength || catSpecFallback.carCategoryModelLength || '',
+              carCategoryModelWidth:      attrs.carCategoryModelWidth || catSpecFallback.carCategoryModelWidth || '',
+              carCategoryModelGuaranteed: attrs.carCategoryModelGuaranteed || catSpecFallback.carCategoryModelGuaranteed || '',
               carCategoryMinDriverAge:    minAgeForCategory,
               youngDriverAge,
               minAgeForCountry,
               maxAgeForCountry,
               minLicencePeriod,
             };
-            // Merge with catDetailsMap (fallback for any field not in reservationRate)
-            const specs = { ...specsMap[attrs.carCategoryCode] || {}, ...specsFromRate };
+            const specs = { ...catSpecFallback, ...specsFromRate };
 
             const rateContractID = attrs.contractID || defaultCid || effectiveContractID || DEFAULT_POA_CID;
             const rateDuration = parseInt(attrs.duration || String(parsedChunkDuration || '0'), 10) || undefined;
@@ -1299,6 +1325,7 @@ function VehiclesContent() {
           regularLocal: regLocal,
           promoBRL: prBRL,
           promoLocal: prLocal,
+          xrsDiscountRate: promoCar.discountRate,
         });
         return {
           ...baseCar,
@@ -1317,6 +1344,13 @@ function VehiclesContent() {
           },
         };
       });
+
+      const discountedCarsCount = updatedCars.filter((c: any) => c?._poaPromo?.hasDiscount).length;
+      if (discountedCarsCount === 0) {
+        setPoaPromoError(
+          `O contrato CID ${cid} foi consultado na XRS, mas a Europcar retornou a mesma tarifa do balcão padrão (sem desconto adicional nesta estação/período).`
+        );
+      }
 
       setCars(updatedCars);
       setAppliedPoaPromo(promo);
@@ -2536,7 +2570,7 @@ function VehiclesContent() {
                         </span>
                         {maxPromoPct > 0 && (
                           <span className="ml-2 text-xs font-semibold text-emerald-100">
-                            (até {maxPromoPct.toFixed(0)}% OFF aplicado)
+                            (desconto real XRS: até {Number.isInteger(maxPromoPct) ? maxPromoPct : maxPromoPct.toFixed(1).replace('.', ',')}% OFF aplicado)
                           </span>
                         )}
                       </>
@@ -3032,25 +3066,49 @@ function VehiclesContent() {
                                 </span>
                               )}
 
-                              {/* Category type tag from API */}
-                              {car.specs?.carCategoryType && (
-                                <span className="group relative inline-flex items-center gap-1.5 bg-gray-100 rounded-full px-3 py-1 text-[10px] font-black text-gray-600 uppercase cursor-help">
-                                  {car.specs.carCategoryType}
-                                  <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-48 bg-gray-900 text-white text-[11px] font-normal normal-case rounded-lg p-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
-                                    Tipo de veículo: {car.specs.carCategoryType}
-                                  </span>
-                                </span>
-                              )}
+                              {/* Category type tag + Fuel type tag (derivados do XML real da XRS) */}
+                              {(() => {
+                                const rawFuelCode = car.specs?.carCategoryFuelType || car.fuelTypeCode;
+                                const rawCatType = car.specs?.carCategoryType || car.carCategoryType;
+                                const fuelInfo = resolveXrsFuelInfo({
+                                  fuelTypeCode: rawFuelCode,
+                                  acrissCode: code,
+                                  carCategoryType: rawCatType,
+                                  carCategorySample: sample || name,
+                                });
+                                const catTypeUpper = String(rawCatType || '').trim().toUpperCase();
+                                const catTypeLabel =
+                                  catTypeUpper === 'ECO-RESPONSABLE'
+                                    ? 'Eco-responsável'
+                                    : rawCatType;
+                                const hideDuplicateCatType =
+                                  Boolean(fuelInfo) && (catTypeUpper === 'HYBRID' || catTypeUpper === 'ELECTRIC');
 
-                              {/* Fuel type tag */}
-                              {getFuelLabel(car.specs?.carCategoryFuelType) && (
-                                <span className="group relative inline-flex items-center gap-1.5 bg-blue-50 rounded-full px-3 py-1 text-[10px] font-black text-blue-700 uppercase cursor-help">
-                                  {getFuelLabel(car.specs?.carCategoryFuelType)}
-                                  <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-40 bg-gray-900 text-white text-[11px] font-normal normal-case rounded-lg p-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
-                                    Tipo de combustível do veículo
-                                  </span>
-                                </span>
-                              )}
+                                return (
+                                  <>
+                                    {catTypeLabel && !hideDuplicateCatType && (
+                                      <span className="group relative inline-flex items-center gap-1.5 bg-gray-100 rounded-full px-3 py-1 text-[10px] font-black text-gray-600 uppercase cursor-help">
+                                        {catTypeLabel}
+                                        <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-48 bg-gray-900 text-white text-[11px] font-normal normal-case rounded-lg p-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
+                                          Classificação Europcar (XRS): {catTypeLabel}
+                                        </span>
+                                      </span>
+                                    )}
+
+                                    {fuelInfo && (
+                                      <span
+                                        className={`group relative inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-black uppercase cursor-help ${FUEL_BADGE_CLASSES[fuelInfo.kind]}`}
+                                      >
+                                        {fuelInfo.label}
+                                        <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-48 bg-gray-900 text-white text-[11px] font-normal normal-case rounded-lg p-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-xl">
+                                          Combustível / motorização XRS: {fuelInfo.label}
+                                          {rawFuelCode ? ` (${String(rawFuelCode).toUpperCase()})` : ''}
+                                        </span>
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
 
                               {/* Model Choice tag */}
                               {car.specs?.carCategoryModelGuaranteed === 'Y' && (
@@ -3153,7 +3211,7 @@ function VehiclesContent() {
                               ) : hasPoaPromoBadge ? (
                                 <span className="mb-1.5 bg-[#d6004b] text-white text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap">
                                   {hasPoaPromoSavings
-                                    ? `🏷️ ${poaPromo.actualDiscountPct}% OFF · Promoção`
+                                    ? `🏷️ ${Number.isInteger(poaPromo.actualDiscountPct) ? poaPromo.actualDiscountPct : poaPromo.actualDiscountPct.toFixed(1).replace('.', ',')}% OFF · Promoção`
                                     : `🏷️ Promoção POA`}
                                 </span>
                               ) : null}
