@@ -230,6 +230,7 @@ model Promotion {
   discountValue Float?    // e.g 20 for 20%
   imageUrl      String?
   contractID    String?   // Europcar XRS contract code e.g. "45944876"
+  rulesJson     Json?     @map("rules_json")
   startDate     DateTime?
   endDate       DateTime?
   isActive      Boolean   @default(true)

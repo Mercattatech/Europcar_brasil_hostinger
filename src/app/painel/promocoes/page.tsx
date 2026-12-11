@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { isForbiddenEtoCid, normalizePromotionRules } from "@/lib/promotions/poaPromotionEngine";
 
 export default function PainelPromocoes() {
   const [promotions, setPromotions] = useState<any[]>([]);
@@ -19,6 +20,18 @@ export default function PainelPromocoes() {
   const [endDate, setEndDate] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [promoStatus, setPromoStatus] = useState("ACTIVE");
+
+  // Regras CID POA na seleção de veículos
+  const [bannerEnabled, setBannerEnabled] = useState(true);
+  const [bannerText, setBannerText] = useState("");
+  const [ctaLabel, setCtaLabel] = useState("Aplicar promoção");
+  const [ruleCountries, setRuleCountries] = useState("");
+  const [ruleStations, setRuleStations] = useState("");
+  const [ruleMinDays, setRuleMinDays] = useState("");
+  const [ruleMaxDays, setRuleMaxDays] = useState("");
+  const [rulePickupStart, setRulePickupStart] = useState("");
+  const [rulePickupEnd, setRulePickupEnd] = useState("");
+  const [ruleTermsText, setRuleTermsText] = useState("");
   
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
@@ -125,11 +138,15 @@ export default function PainelPromocoes() {
   const resetForm = () => {
     setEditingId(null); setTitle(""); setSubtitle(""); setDescription(""); setDiscountValue("");
     setImageUrl(""); setContractID(""); setStartDate(""); setEndDate(""); setIsActive(true); setPromoStatus("ACTIVE");
+    setBannerEnabled(true); setBannerText(""); setCtaLabel("Aplicar promoção");
+    setRuleCountries(""); setRuleStations(""); setRuleMinDays(""); setRuleMaxDays("");
+    setRulePickupStart(""); setRulePickupEnd(""); setRuleTermsText("");
   };
 
   const handleOpenNew = () => { resetForm(); setShowModal(true); };
 
   const handleOpenEdit = (p: any) => {
+    const r = normalizePromotionRules(p.rules ?? p.rulesJson, { discountValue: p.discountValue, title: p.title });
     setEditingId(p.id);
     setTitle(p.title || "");
     setSubtitle(p.subtitle || "");
@@ -141,15 +158,49 @@ export default function PainelPromocoes() {
     setEndDate(p.endDate ? new Date(p.endDate).toISOString().split("T")[0] : "");
     setIsActive(p.isActive !== undefined ? p.isActive : true);
     setPromoStatus(p.status || "ACTIVE");
+    setBannerEnabled(r.bannerEnabled);
+    setBannerText(r.bannerText || "");
+    setCtaLabel(r.ctaLabel || "Aplicar promoção");
+    setRuleCountries((r.countries || []).join(", "));
+    setRuleStations((r.stations || []).join(", "));
+    setRuleMinDays(r.minDays ? String(r.minDays) : "");
+    setRuleMaxDays(r.maxDays ? String(r.maxDays) : "");
+    setRulePickupStart(r.pickupStartDate || "");
+    setRulePickupEnd(r.pickupEndDate || "");
+    setRuleTermsText(r.termsText || "");
     setShowModal(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault(); setSaving(true);
+    e.preventDefault();
+    const cleanCid = contractID.trim();
+    if (cleanCid && isForbiddenEtoCid(cleanCid)) {
+      showToast(`CID ${cleanCid} é exclusivo ETO. Promoções aceitam apenas CIDs POA.`, "error");
+      return;
+    }
+    setSaving(true);
+    const parsedDiscount = discountValue ? parseFloat(discountValue) : null;
+    const rulesPayload = normalizePromotionRules(
+      {
+        bannerEnabled,
+        bannerText: bannerText.trim(),
+        ctaLabel: ctaLabel.trim() || "Aplicar promoção",
+        tariffScope: "POA_ONLY",
+        countries: ruleCountries,
+        stations: ruleStations,
+        minDays: ruleMinDays ? parseInt(ruleMinDays, 10) : null,
+        maxDays: ruleMaxDays ? parseInt(ruleMaxDays, 10) : null,
+        pickupStartDate: rulePickupStart || null,
+        pickupEndDate: rulePickupEnd || null,
+        termsText: ruleTermsText.trim() || null,
+      },
+      { discountValue: parsedDiscount, title }
+    );
     const payload = {
       title, subtitle, description,
-      discountValue: discountValue ? parseFloat(discountValue) : null,
-      imageUrl, contractID: contractID || null,
+      discountValue: parsedDiscount,
+      imageUrl, contractID: cleanCid || null,
+      rules: rulesPayload,
       startDate: startDate || null, endDate: endDate || null,
       isActive, status: promoStatus
     };
@@ -157,7 +208,10 @@ export default function PainelPromocoes() {
       const url = editingId ? `/api/admin/promotions/${editingId}` : "/api/admin/promotions";
       const res = await fetch(url, { method: editingId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       if (res.ok) { setShowModal(false); fetchPromotions(); showToast("Promoção salva!"); }
-      else showToast("Erro ao salvar", "error");
+      else {
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.error || "Erro ao salvar", "error");
+      }
     } catch (e) { showToast("Erro de conexão", "error"); }
     finally { setSaving(false); }
   };
@@ -399,8 +453,27 @@ export default function PainelPromocoes() {
                   <p className="text-xs text-gray-500 line-clamp-2">{p.description}</p>
                   
                   <div className="flex flex-wrap gap-2 pt-2">
+                    <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 text-[10px] font-bold rounded">Somente POA (Balcão)</span>
                     {p.contractID && (
-                      <span className="bg-purple-500/20 text-purple-400 px-2 py-0.5 text-[10px] font-bold rounded font-mono">ID: {p.contractID}</span>
+                      <span className="bg-purple-500/20 text-purple-400 px-2 py-0.5 text-[10px] font-bold rounded font-mono">CID XRS: {p.contractID}</span>
+                    )}
+                    {p.rules?.bannerEnabled !== false && p.contractID && (
+                      <span className="bg-rose-500/20 text-rose-300 px-2 py-0.5 text-[10px] font-bold rounded">Faixa na busca ativa</span>
+                    )}
+                    {Array.isArray(p.rules?.countries) && p.rules.countries.length > 0 && (
+                      <span className="bg-blue-500/20 text-blue-300 px-2 py-0.5 text-[10px] font-bold rounded">
+                        Países: {p.rules.countries.join(", ")}
+                      </span>
+                    )}
+                    {Array.isArray(p.rules?.stations) && p.rules.stations.length > 0 && (
+                      <span className="bg-teal-500/20 text-teal-300 px-2 py-0.5 text-[10px] font-bold rounded">
+                        Lojas: {p.rules.stations.join(", ")}
+                      </span>
+                    )}
+                    {(p.rules?.minDays || p.rules?.maxDays) && (
+                      <span className="bg-gray-800 text-gray-300 px-2 py-0.5 text-[10px] font-bold rounded">
+                        Diárias: {p.rules.minDays || 1} a {p.rules.maxDays || "∞"}
+                      </span>
                     )}
                     {p.startDate && (
                       <span className="bg-gray-800 text-gray-400 px-2 py-0.5 text-[10px] font-bold rounded">
@@ -447,17 +520,79 @@ export default function PainelPromocoes() {
                 <textarea value={description} onChange={e => setDescription(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white outline-none focus:border-green-600" rows={3} placeholder="Regras e detalhes da oferta..."></textarea>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* Discount */}
                 <div>
-                  <label className="block text-xs font-bold text-gray-400 uppercase mb-2">Desconto (%)</label>
-                  <input type="number" step="0.01" value={discountValue} onChange={e => setDiscountValue(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white outline-none focus:border-green-600" placeholder="20" />
+                  <label className="block text-xs font-bold text-gray-400 uppercase mb-2">Desconto (até X%)</label>
+                  <input type="number" step="0.01" min="0" max="100" value={discountValue} onChange={e => setDiscountValue(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white outline-none focus:border-green-600" placeholder="15" />
                 </div>
                 {/* Contract ID */}
                 <div>
-                  <label className="block text-xs font-bold text-gray-400 uppercase mb-2">Contract ID (XRS) ⭐</label>
-                  <input type="text" value={contractID} onChange={e => setContractID(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white font-mono outline-none focus:border-purple-600 focus:ring-1 focus:ring-purple-500/30" placeholder="Ex: 45944876" />
-                  <p className="text-[10px] text-purple-400/70 mt-1">Código oficial do contrato/desconto Europcar para injetar na API XRS</p>
+                  <label className="block text-xs font-bold text-gray-400 uppercase mb-2">Contract ID (CID XRS — Somente POA) ⭐</label>
+                  <input type="text" value={contractID} onChange={e => setContractID(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white font-mono outline-none focus:border-purple-600 focus:ring-1 focus:ring-purple-500/30" placeholder="Ex: 55138134" />
+                  <p className="text-[10px] text-amber-300/80 mt-1">
+                    CID enviado direto na API XRS apenas para tarifa POA (Balcão). Não aceita CIDs ETO (56935466 / 56935495).
+                  </p>
+                </div>
+              </div>
+
+              {/* Regras na Seleção de Veículos */}
+              <div className="bg-gray-950/70 border border-gray-800 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-rose-400 uppercase">🎯 Regras da Faixa na Seleção de Veículos (Somente POA)</div>
+                    <p className="text-[11px] text-gray-400">Exibe a faixa estilo Europcar.com acima dos carros quando a busca atender às regras.</p>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer bg-gray-800 px-3 py-1.5 rounded-lg border border-gray-700 shrink-0">
+                    <input type="checkbox" checked={bannerEnabled} onChange={e => setBannerEnabled(e.target.checked)} className="w-4 h-4 accent-rose-500" />
+                    <span className="text-xs font-bold text-white">Exibir faixa</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Texto da faixa</label>
+                    <input type="text" value={bannerText} onChange={e => setBannerText(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" placeholder="Desconto especial para a sua busca! Economize até 15%*" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Texto do botão/link</label>
+                    <input type="text" value={ctaLabel} onChange={e => setCtaLabel(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" placeholder="Aplicar promoção" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Países elegíveis (ISO, ex: PT, ES, IT — vazio = todos)</label>
+                    <input type="text" value={ruleCountries} onChange={e => setRuleCountries(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white uppercase font-mono" placeholder="PT, ES, FR" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Estações específicas (ex: LIST01, OPOT01 — vazio = todas)</label>
+                    <input type="text" value={ruleStations} onChange={e => setRuleStations(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white uppercase font-mono" placeholder="LIST01, MADT01" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Mín. diárias</label>
+                    <input type="number" min="1" value={ruleMinDays} onChange={e => setRuleMinDays(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" placeholder="Opcional" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Máx. diárias</label>
+                    <input type="number" min="1" value={ruleMaxDays} onChange={e => setRuleMaxDays(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" placeholder="Opcional" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Retirada a partir de</label>
+                    <input type="date" value={rulePickupStart} onChange={e => setRulePickupStart(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-400 mb-1">Retirada até</label>
+                    <input type="date" value={rulePickupEnd} onChange={e => setRulePickupEnd(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-400 mb-1">Condições / Asterisco (*) (opcional)</label>
+                  <textarea rows={2} value={ruleTermsText} onChange={e => setRuleTermsText(e.target.value)} className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-white" placeholder="Ex: Válido somente para tarifas Pagar no Balcão (POA). Sujeito à disponibilidade." />
                 </div>
               </div>
 

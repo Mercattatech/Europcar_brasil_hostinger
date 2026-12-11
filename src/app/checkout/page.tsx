@@ -880,11 +880,30 @@ export default function CheckoutPage() {
     ? parseFloat(standardQuote.totalRateEstimateInBookingCurrency || standardQuote.totalRateInBookingCurrency || 0)
     : 0;
 
-  // Economia = preço cheio (standardQuote) − preço contratado (car)
+  // Economia = preço cheio (standardQuote) − preço contratado (car), OU desconto capturado na aplicação do CID POA em Passo 2
+  const poaPromotion = booking?.poaPromotion && tariffType !== 'ETO' ? booking.poaPromotion : null;
   const discountXRS = standardTotalXRS > 0 && totalRateXRS > 0 ? standardTotalXRS - totalRateXRS : 0;
   const discountBRL = standardTotalBRL > 0 && totalBRL > 0 ? standardTotalBRL - totalBRL : 0;
+  const poaPromoSavingsBRL =
+    paymentMethod === 'BALCAO'
+      ? (poaPromotion && Number(poaPromotion.savingsBRL) > 0.01
+          ? Number(poaPromotion.savingsBRL)
+          : (discountBRL > 0.01 && contractID ? discountBRL : 0))
+      : 0;
+  const poaPromoSavingsLocal =
+    paymentMethod === 'BALCAO'
+      ? (poaPromotion && Number(poaPromotion.savingsLocal) > 0.01
+          ? Number(poaPromotion.savingsLocal)
+          : (discountXRS > 0.01 && contractID ? discountXRS : 0))
+      : 0;
+  const poaPromoPct =
+    poaPromotion && Number(poaPromotion.actualDiscountPct) > 0
+      ? Number(poaPromotion.actualDiscountPct)
+      : (standardTotalBRL > 0 && poaPromoSavingsBRL > 0.01
+          ? Math.round((poaPromoSavingsBRL / standardTotalBRL) * 100)
+          : 0);
   const hasContract = contractID !== "";  // tag aparece SEMPRE quando há contrato
-  const hasDiscountValue = discountXRS > 0.01; // valor exato só quando getQuote funcionou
+  const hasDiscountValue = discountXRS > 0.01 || poaPromoSavingsBRL > 0.01; // valor exato quando capturado ou via getQuote
 
   const exchangeRate = parseFloat(car?.exchangeRate || booking?.car?.exchangeRate || '1') || 1;
   const hasLocal = currency !== 'BRL' && exchangeRate > 0;
@@ -2593,7 +2612,8 @@ export default function CheckoutPage() {
                   : (airportSurchargeBRL + extrasVal + equipVal);
                 const onlineAmountBRL = isBalcaoOnly ? 0 : baseAmountBRL;
                 const totalGeralBRL = onlineAmountBRL + balcaoAmountBRL;
-                const originalTotalGeralBRL = nonSplitCouponBRL > 0 ? totalGeralBRL + nonSplitCouponBRL : totalGeralBRL;
+                const totalDirectSavingsBRL = (nonSplitCouponBRL || 0) + (isBalcaoOnly ? poaPromoSavingsBRL : 0);
+                const originalTotalGeralBRL = totalDirectSavingsBRL > 0 ? totalGeralBRL + totalDirectSavingsBRL : totalGeralBRL;
 
                 // Valores em moeda local
                 const onlineLocal = hasLocal ? onlineAmountBRL / exchangeRate : 0;
@@ -2658,6 +2678,28 @@ export default function CheckoutPage() {
 
                 return (
                   <div className="space-y-3.5">
+                    {isBalcaoOnly && (poaPromotion || poaPromoSavingsBRL > 0.01) && (
+                      <div className="bg-rose-50 border border-rose-300 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs" data-testid="summary-poa-promo-banner">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-rose-950">
+                            🏷️ Promoção POA — {poaPromotion?.title || 'Tarifa Contratada'}{' '}
+                            <span className="font-mono text-[10px] bg-[#d6004b] text-white px-1.5 py-0.5 rounded ml-1">
+                              CID {poaPromotion?.contractID || contractID}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-rose-800 font-medium leading-snug mt-0.5">
+                            {poaPromoSavingsBRL > 0.01
+                              ? `Desconto de ${poaPromoPct > 0 ? `${poaPromoPct}%` : 'tarifa especial'} aplicado no Pagar no Balcão.`
+                              : 'Tarifa promocional aplicada ao contrato no balcão.'}
+                          </p>
+                        </div>
+                        {poaPromoSavingsBRL > 0.01 && (
+                          <span className="text-xs font-black text-[#d6004b] bg-white border border-rose-200 rounded-lg px-2 py-1 shrink-0 whitespace-nowrap">
+                            -{fmtBRL(poaPromoSavingsBRL)}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {nonSplitCouponBRL > 0 && couponResult && (
                       <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs" data-testid="summary-coupon-banner">
                         <div className="min-w-0">
@@ -2854,6 +2896,18 @@ export default function CheckoutPage() {
                           </div>
                         )}
 
+                        {isBalcaoOnly && poaPromoSavingsBRL > 0.01 && (
+                          <div className="flex justify-between items-start gap-2 pt-1.5 border-t border-rose-100 text-[#d6004b] font-bold">
+                            <span className="truncate">
+                              🏷️ Desconto Promoção {poaPromotion?.title ? `(${poaPromotion.title})` : `(CID ${contractID})`}
+                              {poaPromoPct > 0 ? ` · ${poaPromoPct}% OFF` : ''}
+                            </span>
+                            <span className="shrink-0 whitespace-nowrap">
+                              -{hasLocal && poaPromoSavingsLocal > 0 ? fmtLocal(poaPromoSavingsLocal) : fmtBRL(poaPromoSavingsBRL)}
+                            </span>
+                          </div>
+                        )}
+
                         {isBalcaoOnly && nonSplitCouponBRL > 0 && couponResult && (
                           <div className="flex justify-between items-start gap-2 pt-1.5 border-t border-emerald-100 text-[#008d36] font-bold">
                             <span className="truncate">🏷️ Cupom {couponCode.toUpperCase()} ({couponResult.appliedPercent}% {isBrazilReservation ? 'nas diárias' : 'no pacote'})</span>
@@ -2880,7 +2934,7 @@ export default function CheckoutPage() {
                           </span>
                         </div>
                         <div className="text-right shrink-0">
-                          {nonSplitCouponBRL > 0 && (
+                          {totalDirectSavingsBRL > 0.01 && (
                             <span className="text-[11px] font-semibold text-amber-800/70 line-through whitespace-nowrap block">
                               De {fmtBRL(originalTotalGeralBRL)}
                             </span>
@@ -2893,9 +2947,9 @@ export default function CheckoutPage() {
                               (Aprox. {fmtLocal(totalGeralLocal)})
                             </span>
                           )}
-                          {nonSplitCouponBRL > 0 && (
+                          {totalDirectSavingsBRL > 0.01 && (
                             <span className="text-[10px] font-bold text-[#008d36] whitespace-nowrap block mt-0.5">
-                              Você economizou {fmtBRL(nonSplitCouponBRL)}
+                              Você economizou {fmtBRL(totalDirectSavingsBRL)}
                             </span>
                           )}
                         </div>

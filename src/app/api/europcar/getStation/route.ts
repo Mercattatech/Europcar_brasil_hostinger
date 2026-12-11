@@ -179,6 +179,7 @@ export async function GET(request: Request) {
       city:         attrs.cityName      ?? attrs.city ?? '',
       postalCode:   attrs.postalCode    ?? '',
       country:      attrs.countryName   ?? attrs.countryCode ?? '',
+      countryCode:  (attrs.countryCode ?? '').toUpperCase(),
       phone:        attrs.phoneWithInternationalDialling ?? buildPhone(attrs),
       email:        sanitizeEmail(attrs.email ?? ''),
       latitude:     attrs.latitude      ?? '',

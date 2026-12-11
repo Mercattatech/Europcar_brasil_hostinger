@@ -24,6 +24,8 @@ import {
   type ReservationEventInsertData,
   type ReservationEventType,
 } from '@/lib/reservations/reservationEventBuilder';
+import { ensurePromotionRulesColumn } from '@/lib/promotions/ensurePromotionRulesColumn';
+import { isForbiddenEtoCid, normalizePromotionRules } from '@/lib/promotions/poaPromotionEngine';
 import {
   MOVIMENTACOES_MCP_TOOLS,
   MOVIMENTACOES_MCP_TOOL_NAMES,
@@ -1013,6 +1015,155 @@ export async function executeMovimentacoesMcpTool(
       }
 
       throw new Error('modo inválido. Use TEST, SINGLE ou BULK.');
+    }
+
+    case 'listar_promocoes_cid': {
+      await ensurePromotionRulesColumn();
+      const apenasAtivas = Boolean(args.apenasAtivas);
+      const promos = await prisma.promotion.findMany({
+        where: apenasAtivas ? { isActive: true, status: 'ACTIVE' } : undefined,
+        orderBy: { createdAt: 'desc' },
+      });
+      return {
+        total: promos.length,
+        promocoes: promos.map((p) => ({
+          id: p.id,
+          titulo: p.title,
+          subtitulo: p.subtitle,
+          contractID: p.contractID,
+          descontoMaximoPercent: p.discountValue,
+          ativa: p.isActive,
+          status: p.status,
+          vigenciaInicio: p.startDate ? p.startDate.toISOString().slice(0, 10) : null,
+          vigenciaFim: p.endDate ? p.endDate.toISOString().slice(0, 10) : null,
+          regras: normalizePromotionRules(p.rulesJson, { discountValue: p.discountValue, title: p.title }),
+        })),
+      };
+    }
+
+    case 'gerenciar_promocao_cid': {
+      await ensurePromotionRulesColumn();
+      const id = args.id ? String(args.id).trim() : '';
+      const acao = String(args.acao || (id ? 'ATUALIZAR' : 'CRIAR')).trim().toUpperCase();
+
+      if (args.contractID !== undefined) {
+        const cleanCid = String(args.contractID || '').trim();
+        if (cleanCid && isForbiddenEtoCid(cleanCid)) {
+          throw new Error(`CID ${cleanCid} é exclusivo da tarifa ETO. Promoções aceitam apenas CIDs POA (Pagar no Balcão).`);
+        }
+      }
+
+      if (acao === 'ATIVAR' || acao === 'DESATIVAR') {
+        if (!id) throw new Error('Informe o "id" da promoção para ativar ou desativar.');
+        const updated = await prisma.promotion.update({
+          where: { id },
+          data: { isActive: acao === 'ATIVAR', status: acao === 'ATIVAR' ? 'ACTIVE' : 'ARCHIVED' },
+        });
+        return {
+          sucesso: true,
+          acao,
+          alteradoPor: `${ctx.actorEmail} (token MCP "${ctx.tokenName}")`,
+          promocao: { id: updated.id, titulo: updated.title, contractID: updated.contractID, ativa: updated.isActive, status: updated.status },
+        };
+      }
+
+      if (acao === 'CRIAR') {
+        const titulo = String(args.titulo || '').trim();
+        if (!titulo) throw new Error('Informe "titulo" para criar a promoção.');
+        const cleanCid = args.contractID ? String(args.contractID).trim() : null;
+        const discountVal =
+          args.descontoMaximoPercent !== undefined && args.descontoMaximoPercent !== null
+            ? Number(args.descontoMaximoPercent)
+            : null;
+        const rules = normalizePromotionRules(
+          {
+            bannerEnabled: args.bannerAtivo !== undefined ? Boolean(args.bannerAtivo) : true,
+            bannerText: args.textoBanner,
+            ctaLabel: args.textoBotao,
+            countries: args.paises,
+            stations: args.estacoes,
+            minDays: args.minDiarias,
+            maxDays: args.maxDiarias,
+            pickupStartDate: args.retiradaInicio,
+            pickupEndDate: args.retiradaFim,
+            termsText: args.termos,
+          },
+          { discountValue: discountVal, title: titulo }
+        );
+        const created = await prisma.promotion.create({
+          data: {
+            title: titulo,
+            subtitle: args.subtitulo ? String(args.subtitulo) : null,
+            description: args.descricao ? String(args.descricao) : null,
+            contractID: cleanCid,
+            discountValue: discountVal,
+            rulesJson: rules as any,
+            startDate: args.dataInicio ? new Date(String(args.dataInicio)) : null,
+            endDate: args.dataFim ? new Date(String(args.dataFim)) : null,
+            isActive: true,
+            status: 'ACTIVE',
+          },
+        });
+        return {
+          sucesso: true,
+          acao: 'CRIAR',
+          alteradoPor: `${ctx.actorEmail} (token MCP "${ctx.tokenName}")`,
+          promocao: { ...created, regras: rules },
+        };
+      }
+
+      if (acao === 'ATUALIZAR') {
+        if (!id) throw new Error('Informe o "id" da promoção para atualizar.');
+        const existing = await prisma.promotion.findUnique({ where: { id } });
+        if (!existing) throw new Error(`Promoção "${id}" não encontrada.`);
+
+        const nextTitle = args.titulo !== undefined ? String(args.titulo).trim() : existing.title;
+        const nextDiscount =
+          args.descontoMaximoPercent !== undefined ? Number(args.descontoMaximoPercent) : existing.discountValue;
+        const prevRules = normalizePromotionRules(existing.rulesJson, {
+          discountValue: existing.discountValue,
+          title: existing.title,
+        });
+        const rules = normalizePromotionRules(
+          {
+            ...prevRules,
+            ...(args.bannerAtivo !== undefined ? { bannerEnabled: Boolean(args.bannerAtivo) } : {}),
+            ...(args.textoBanner !== undefined ? { bannerText: String(args.textoBanner) } : {}),
+            ...(args.textoBotao !== undefined ? { ctaLabel: String(args.textoBotao) } : {}),
+            ...(args.paises !== undefined ? { countries: args.paises } : {}),
+            ...(args.estacoes !== undefined ? { stations: args.estacoes } : {}),
+            ...(args.minDiarias !== undefined ? { minDays: args.minDiarias } : {}),
+            ...(args.maxDiarias !== undefined ? { maxDays: args.maxDiarias } : {}),
+            ...(args.retiradaInicio !== undefined ? { pickupStartDate: args.retiradaInicio } : {}),
+            ...(args.retiradaFim !== undefined ? { pickupEndDate: args.retiradaFim } : {}),
+            ...(args.termos !== undefined ? { termsText: args.termos } : {}),
+          },
+          { discountValue: nextDiscount, title: nextTitle }
+        );
+
+        const updated = await prisma.promotion.update({
+          where: { id },
+          data: {
+            title: nextTitle,
+            ...(args.subtitulo !== undefined ? { subtitle: args.subtitulo ? String(args.subtitulo) : null } : {}),
+            ...(args.descricao !== undefined ? { description: args.descricao ? String(args.descricao) : null } : {}),
+            ...(args.contractID !== undefined ? { contractID: args.contractID ? String(args.contractID).trim() : null } : {}),
+            discountValue: nextDiscount,
+            rulesJson: rules as any,
+            ...(args.dataInicio !== undefined ? { startDate: args.dataInicio ? new Date(String(args.dataInicio)) : null } : {}),
+            ...(args.dataFim !== undefined ? { endDate: args.dataFim ? new Date(String(args.dataFim)) : null } : {}),
+          },
+        });
+
+        return {
+          sucesso: true,
+          acao: 'ATUALIZAR',
+          alteradoPor: `${ctx.actorEmail} (token MCP "${ctx.tokenName}")`,
+          promocao: { ...updated, regras: rules },
+        };
+      }
+
+      throw new Error('acao inválida. Use CRIAR, ATUALIZAR, ATIVAR ou DESATIVAR.');
     }
 
     default:

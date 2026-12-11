@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useMemo, useEffect, useCallback, Suspense } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef, Suspense } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import LoginModal from "@/components/auth/LoginModal";
@@ -16,6 +16,13 @@ import {
   resolveStationScope,
   type CouponRuleSnapshot,
 } from "@/lib/coupon/couponPricing";
+import {
+  buildDefaultBannerText,
+  computePoaPromoComparison,
+  pickBestMatchingPromotion,
+  type AppliedPoaPromoSummary,
+  type PoaPromotionRecord,
+} from "@/lib/promotions/poaPromotionEngine";
 
 function getVehicleType(car: any): string {
   const code = (car.carCategoryCode || "").toUpperCase();
@@ -508,6 +515,29 @@ function VehiclesContent() {
   const [activeCoupon, setActiveCoupon] = useState<CouponRuleSnapshot | null>(null);
   const [couponScopeWarning, setCouponScopeWarning] = useState("");
   const [couponDismissed, setCouponDismissed] = useState(false);
+
+  // Promoções por CID (somente POA — faixa estilo europcar.com acima dos carros)
+  const [poaPromotions, setPoaPromotions] = useState<PoaPromotionRecord[]>([]);
+  const [appliedPoaPromo, setAppliedPoaPromo] = useState<PoaPromotionRecord | null>(null);
+  const [applyingPoaPromo, setApplyingPoaPromo] = useState(false);
+  const [poaPromoError, setPoaPromoError] = useState("");
+  const [showPoaPromoRules, setShowPoaPromoRules] = useState(false);
+  const baselinePoaCarsRef = useRef<any[] | null>(null);
+  const promoSearchMetaRef = useRef<{
+    acrissCodes: string[];
+    catDetailsMap: any;
+    stationEtoSnow: any;
+    mergedEquipment: any[];
+  } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/promotions", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) setPoaPromotions(data);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!urlCouponParam || couponDismissed) {
@@ -1080,75 +1110,76 @@ function VehiclesContent() {
         .map((r: any) => extractMandatorySnowChainsFromInsurances(r.includedInsurances))
         .find(Boolean) || null;
 
-      // ── Incorpora itens mandatórios de equipamento (ex: Correntes de neve na Itália) na tarifa POA ──
-      const mandatoryEquipmentItems = mergedEquipment
-        // Respeita a XRS: só entra o que vier marcado como mandatório (type="M"). Opcional ("O") nunca é somado.
-        .filter((eq: any) => eq.type === 'M')
-        .map((eq: any) => {
-          const cost = getEquipmentCost(eq, bookingDurationDays || 1);
-          const meta = EQUIPMENT_CATALOG[eq.code];
-          return {
-            code: eq.code,
-            name: meta?.name || eq.descr || eq.code,
-            icon: meta?.icon || (isSnowChainsItem(eq) ? '❄️' : '📦'),
-            descr: eq.descr || '',
-            description: meta?.description || eq.descr || '',
-            priceBRL: cost.totalBRL,
-            priceLocal: cost.totalLocal,
-            type: 'M',
-            isMandatory: true,
-          };
-        });
+      const applyMandatoryToPoa = (poaList: any[], equipList: any[]) => {
+        // ── Incorpora itens mandatórios de equipamento (ex: Correntes de neve na Itália) na tarifa POA ──
+        const mandatoryEquipmentItems = equipList
+          // Respeita a XRS: só entra o que vier marcado como mandatório (type="M"). Opcional ("O") nunca é somado.
+          .filter((eq: any) => eq.type === 'M')
+          .map((eq: any) => {
+            const cost = getEquipmentCost(eq, bookingDurationDays || 1);
+            const meta = EQUIPMENT_CATALOG[eq.code];
+            return {
+              code: eq.code,
+              name: meta?.name || eq.descr || eq.code,
+              icon: meta?.icon || (isSnowChainsItem(eq) ? '❄️' : '📦'),
+              descr: eq.descr || '',
+              description: meta?.description || eq.descr || '',
+              priceBRL: cost.totalBRL,
+              priceLocal: cost.totalLocal,
+              type: 'M',
+              isMandatory: true,
+            };
+          });
 
-      const totalMandatoryBRL = mandatoryEquipmentItems.reduce((sum, item) => sum + item.priceBRL, 0);
-      const totalMandatoryLocal = mandatoryEquipmentItems.reduce((sum, item) => sum + item.priceLocal, 0);
+        const totalMandatoryBRL = mandatoryEquipmentItems.reduce((sum, item) => sum + item.priceBRL, 0);
+        const totalMandatoryLocal = mandatoryEquipmentItems.reduce((sum, item) => sum + item.priceLocal, 0);
 
-      // Itens mandatórios já embutidos na tarifa (valor 0 no equipmentList, ex: Brasil/Guarulhos):
-      // não alteram o total, mas precisam acompanhar o carro para aparecer como inclusos no Passo 3 e no checkout.
-      if (mandatoryEquipmentItems.length > 0 && !(totalMandatoryBRL > 0 || totalMandatoryLocal > 0)) {
-        for (const car of poaRates) {
-          car.mandatoryEquipmentList = mandatoryEquipmentItems;
+        if (mandatoryEquipmentItems.length > 0 && !(totalMandatoryBRL > 0 || totalMandatoryLocal > 0)) {
+          for (const car of poaList) {
+            car.mandatoryEquipmentList = mandatoryEquipmentItems;
+          }
         }
-      }
 
-      if (totalMandatoryBRL > 0 || totalMandatoryLocal > 0) {
-        for (const car of poaRates) {
-          const rawTotalLocal = parseFloat(car.totalRateEstimate || '0');
-          const rawTotalBRL = parseFloat(car.totalRateEstimateInBookingCurrency || '0');
+        if (totalMandatoryBRL > 0 || totalMandatoryLocal > 0) {
+          for (const car of poaList) {
+            const rawTotalLocal = parseFloat(car.totalRateEstimate || '0');
+            const rawTotalBRL = parseFloat(car.totalRateEstimateInBookingCurrency || '0');
 
-          car.baseRateEstimate = car.baseRateEstimate || rawTotalLocal.toFixed(2);
-          car.baseRateEstimateInBookingCurrency = car.baseRateEstimateInBookingCurrency || rawTotalBRL.toFixed(2);
-          car.mandatoryEquipmentBRL = totalMandatoryBRL;
-          car.mandatoryEquipmentLocal = totalMandatoryLocal;
-          car.mandatoryEquipmentList = mandatoryEquipmentItems;
+            car.baseRateEstimate = car.baseRateEstimate || rawTotalLocal.toFixed(2);
+            car.baseRateEstimateInBookingCurrency = car.baseRateEstimateInBookingCurrency || rawTotalBRL.toFixed(2);
+            car.mandatoryEquipmentBRL = totalMandatoryBRL;
+            car.mandatoryEquipmentLocal = totalMandatoryLocal;
+            car.mandatoryEquipmentList = mandatoryEquipmentItems;
 
-          car.totalRateEstimate = (rawTotalLocal + totalMandatoryLocal).toFixed(2);
-          car.totalRateEstimateInBookingCurrency = (rawTotalBRL + totalMandatoryBRL).toFixed(2);
+            car.totalRateEstimate = (rawTotalLocal + totalMandatoryLocal).toFixed(2);
+            car.totalRateEstimateInBookingCurrency = (rawTotalBRL + totalMandatoryBRL).toFixed(2);
+          }
         }
-      }
 
-      // Quando a XRS exigir SNOW-IT (type="M") na tarifa ETO da mesma estação/datas e omitir na POA,
-      // equipara a tarifa POA (Pagar no Balcão) com o valor exato da XRS para comparação justa com Pagar Agora.
-      for (const car of poaRates) {
-        const alreadyHasSnow =
-          (car.includedInsurances || []).some((i: any) => isSnowChainsItem(i) && (i.type === 'M' || i.type === 'I')) ||
-          (car.mandatoryEquipmentList || []).some((m: any) => isSnowChainsItem(m));
-        if (alreadyHasSnow) continue;
+        for (const car of poaList) {
+          const alreadyHasSnow =
+            (car.includedInsurances || []).some((i: any) => isSnowChainsItem(i) && (i.type === 'M' || i.type === 'I')) ||
+            (car.mandatoryEquipmentList || []).some((m: any) => isSnowChainsItem(m));
+          if (alreadyHasSnow) continue;
 
-        const etoMatch = etoRates.find((e: any) => e.carCategoryCode === car.carCategoryCode);
-        const snowMand = extractMandatorySnowChainsFromInsurances(etoMatch?.includedInsurances) || stationEtoSnow;
-        if (!snowMand || (snowMand.priceBRL <= 0 && snowMand.priceLocal <= 0)) continue;
+          const etoMatch = etoRates.find((e: any) => e.carCategoryCode === car.carCategoryCode);
+          const snowMand = extractMandatorySnowChainsFromInsurances(etoMatch?.includedInsurances) || stationEtoSnow;
+          if (!snowMand || (snowMand.priceBRL <= 0 && snowMand.priceLocal <= 0)) continue;
 
-        const curLocal = parseFloat(car.totalRateEstimate || '0');
-        const curBRL = parseFloat(car.totalRateEstimateInBookingCurrency || '0');
-        car.baseRateEstimate = car.baseRateEstimate || curLocal.toFixed(2);
-        car.baseRateEstimateInBookingCurrency = car.baseRateEstimateInBookingCurrency || curBRL.toFixed(2);
-        car.mandatoryEquipmentBRL = round2((parseFloat(car.mandatoryEquipmentBRL || '0') || 0) + snowMand.priceBRL);
-        car.mandatoryEquipmentLocal = round2((parseFloat(car.mandatoryEquipmentLocal || '0') || 0) + snowMand.priceLocal);
-        car.mandatoryEquipmentList = [...(car.mandatoryEquipmentList || []), buildSnowMandatoryItem(snowMand)];
-        car.totalRateEstimate = (curLocal + snowMand.priceLocal).toFixed(2);
-        car.totalRateEstimateInBookingCurrency = (curBRL + snowMand.priceBRL).toFixed(2);
-      }
+          const curLocal = parseFloat(car.totalRateEstimate || '0');
+          const curBRL = parseFloat(car.totalRateEstimateInBookingCurrency || '0');
+          car.baseRateEstimate = car.baseRateEstimate || curLocal.toFixed(2);
+          car.baseRateEstimateInBookingCurrency = car.baseRateEstimateInBookingCurrency || curBRL.toFixed(2);
+          car.mandatoryEquipmentBRL = round2((parseFloat(car.mandatoryEquipmentBRL || '0') || 0) + snowMand.priceBRL);
+          car.mandatoryEquipmentLocal = round2((parseFloat(car.mandatoryEquipmentLocal || '0') || 0) + snowMand.priceLocal);
+          car.mandatoryEquipmentList = [...(car.mandatoryEquipmentList || []), buildSnowMandatoryItem(snowMand)];
+          car.totalRateEstimate = (curLocal + snowMand.priceLocal).toFixed(2);
+          car.totalRateEstimateInBookingCurrency = (curBRL + snowMand.priceBRL).toFixed(2);
+        }
+        return poaList;
+      };
+
+      applyMandatoryToPoa(poaRates, mergedEquipment);
 
       if (poaRates.length === 0) {
         const now = new Date();
@@ -1173,6 +1204,18 @@ function VehiclesContent() {
         return;
       }
 
+      baselinePoaCarsRef.current = poaRates;
+      (promoSearchMetaRef as any).current = {
+        acrissCodes,
+        catDetailsMap,
+        stationEtoSnow,
+        mergedEquipment,
+        parseRates,
+        applyMandatoryToPoa,
+      };
+      setAppliedPoaPromo(null);
+      setPoaPromoError("");
+
       setCars(poaRates);
       setEtoCars(etoRates);
       setEtoZeroCars(etoZeroRates);
@@ -1182,6 +1225,116 @@ function VehiclesContent() {
       setLoading(false);
     }
   }, [pickupStation, returnStation, pickupDate, returnDate, pickupTime, returnTime, effectiveContractID]);
+
+  const { best: matchingPoaPromo } = useMemo(() => {
+    if (!pickupStation || poaPromotions.length === 0) return { best: null, eligible: [] };
+    return pickBestMatchingPromotion(poaPromotions, {
+      pickupStation,
+      stationCountry: stationCountry || pickupStationInfo?.countryCode || pickupStationInfo?.country || "",
+      pickupDate,
+      returnDate,
+      durationDays: bookingDurationDays,
+    });
+  }, [poaPromotions, pickupStation, stationCountry, pickupStationInfo, pickupDate, returnDate, bookingDurationDays]);
+
+  useEffect(() => {
+    if (!effectiveContractID || poaPromotions.length === 0) return;
+    const match = poaPromotions.find((p) => String(p.contractID || "").trim() === String(effectiveContractID).trim());
+    if (match) {
+      setAppliedPoaPromo(match);
+    }
+  }, [effectiveContractID, poaPromotions]);
+
+  const handleApplyPoaPromotion = async (promo: PoaPromotionRecord) => {
+    const cid = String(promo.contractID || "").trim();
+    const meta: any = promoSearchMetaRef.current;
+    if (!cid || !meta?.parseRates || !meta?.applyMandatoryToPoa) return;
+
+    const baseline = baselinePoaCarsRef.current || cars;
+    setApplyingPoaPromo(true);
+    setPoaPromoError("");
+    try {
+      const res = await fetch("/api/europcar/getMultipleRates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pickupStation,
+          returnStation: returnStation || pickupStation,
+          pickupDate,
+          returnDate,
+          pickupTime,
+          returnTime,
+          acrissCodes: meta.acrissCodes,
+          contractID: cid,
+          driverAge,
+          xrsLanguage,
+        }),
+      });
+      const promoData = await res.json();
+      const parsed = meta.parseRates(promoData, meta.catDetailsMap, cid);
+      const promoRates: any[] = meta.applyMandatoryToPoa(
+        parsed.rates || [],
+        parsed.equipment?.length ? parsed.equipment : meta.mergedEquipment
+      );
+
+      if (promoRates.length === 0) {
+        setPoaPromoError("Não encontramos tarifas promocionais disponíveis para este período. Mantivemos os preços padrão.");
+        return;
+      }
+
+      const promoByCode = new Map<string, any>();
+      for (const pr of promoRates) {
+        promoByCode.set(pr.carCategoryCode, pr);
+      }
+
+      const updatedCars = baseline.map((baseCar: any) => {
+        const promoCar = promoByCode.get(baseCar.carCategoryCode);
+        if (!promoCar) return baseCar;
+        const regBRL = parseFloat(baseCar.totalRateEstimateInBookingCurrency || baseCar.totalRateEstimate || "0");
+        const regLocal = parseFloat(baseCar.totalRateEstimate || "0");
+        const prBRL = parseFloat(promoCar.totalRateEstimateInBookingCurrency || promoCar.totalRateEstimate || "0");
+        const prLocal = parseFloat(promoCar.totalRateEstimate || "0");
+        const cmp = computePoaPromoComparison({
+          regularBRL: regBRL,
+          regularLocal: regLocal,
+          promoBRL: prBRL,
+          promoLocal: prLocal,
+        });
+        return {
+          ...baseCar,
+          ...promoCar,
+          contractID: cid,
+          optionalInsurances: promoCar.optionalInsurances?.length ? promoCar.optionalInsurances : baseCar.optionalInsurances,
+          _poaPromo: {
+            promoId: promo.id,
+            title: promo.title,
+            subtitle: promo.subtitle ?? null,
+            description: promo.description ?? null,
+            contractID: cid,
+            advertisedDiscountPct: promo.discountValue ?? null,
+            termsText: promo.rules?.termsText ?? null,
+            ...cmp,
+          },
+        };
+      });
+
+      setCars(updatedCars);
+      setAppliedPoaPromo(promo);
+    } catch {
+      setPoaPromoError("Não foi possível consultar o contrato promocional agora. Tente novamente.");
+    } finally {
+      setApplyingPoaPromo(false);
+    }
+  };
+
+  const handleRemovePoaPromotion = () => {
+    if (baselinePoaCarsRef.current) {
+      setCars(baselinePoaCarsRef.current);
+    }
+    setAppliedPoaPromo(null);
+    setPoaPromoError("");
+    setShowPoaPromoRules(false);
+  };
 
   useEffect(() => { fetchCars(); }, [fetchCars]);
 
@@ -2350,6 +2503,103 @@ function VehiclesContent() {
         </div>
       </div>
 
+      {/* 🎟️ Faixa de Promoção por CID em largura total (Somente POA — estilo europcar.com) */}
+      {currentStep === 2 && !loading && !error && !(activeCoupon && activeCouponScope === 'INTERNATIONAL') && (matchingPoaPromo || appliedPoaPromo) && (() => {
+        const promo = appliedPoaPromo || matchingPoaPromo!;
+        const isApplied = Boolean(appliedPoaPromo);
+        const maxPromoPct = cars.reduce((m, c) => Math.max(m, Number(c?._poaPromo?.actualDiscountPct || 0)), 0);
+        const hasRulesText = Boolean(promo.rules?.termsText || promo.description);
+
+        return (
+          <div className="max-w-7xl mx-auto px-4 pt-4">
+            <div className="space-y-2">
+              <div
+                className={`rounded-xl px-5 py-3.5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isApplied
+                    ? "bg-[#008d36] text-white"
+                    : "bg-[#d6004b] text-white"
+                }`}
+              >
+                <div className="flex items-start sm:items-center gap-3">
+                  <span className="text-xl leading-none shrink-0" aria-hidden="true">
+                    {isApplied ? "✅" : "📢"}
+                  </span>
+                  <div className="text-sm font-bold leading-snug">
+                    {isApplied ? (
+                      <>
+                        <span>
+                          Promoção aplicada em todos os carros (Pagar no Balcão · POA):{" "}
+                          <strong className="font-black">{promo.title}</strong>
+                        </span>
+                        <span className="ml-2 inline-block bg-white/20 px-2 py-0.5 rounded text-xs font-mono">
+                          CID {promo.contractID}
+                        </span>
+                        {maxPromoPct > 0 && (
+                          <span className="ml-2 text-xs font-semibold text-emerald-100">
+                            (até {maxPromoPct.toFixed(0)}% OFF aplicado)
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span>{buildDefaultBannerText(promo)}</span>{" "}
+                        <button
+                          type="button"
+                          disabled={applyingPoaPromo}
+                          onClick={() => handleApplyPoaPromotion(promo)}
+                          className="underline font-black hover:opacity-90 disabled:opacity-60 cursor-pointer ml-1"
+                        >
+                          {applyingPoaPromo
+                            ? "Aplicando promoção..."
+                            : (promo.rules?.ctaLabel || "Aplicar promoção")}
+                        </button>
+                        <span className="ml-2 inline-block bg-white/20 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide">
+                          Válido p/ Pagar no Balcão (POA)
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {hasRulesText && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPoaPromoRules((v) => !v)}
+                      className="text-xs underline font-semibold text-white/90 hover:text-white cursor-pointer"
+                    >
+                      {showPoaPromoRules ? "Ocultar regras" : "Ver regras"}
+                    </button>
+                  )}
+                  {isApplied && !effectiveContractID && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePoaPromotion}
+                      className="px-3 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Remover promoção
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showPoaPromoRules && hasRulesText && (
+                <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 text-xs text-gray-700 shadow-xs">
+                  <strong className="text-gray-900">Regras da promoção ({promo.title}):</strong>{" "}
+                  {promo.rules?.termsText || promo.description}
+                </div>
+              )}
+
+              {poaPromoError && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 text-xs text-amber-900 font-semibold">
+                  ⚠️ {poaPromoError}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Main */}
       <div className="max-w-7xl mx-auto px-4 py-4 md:py-8 flex flex-col md:flex-row gap-4 md:gap-8 items-start">
         {/* Mobile filter toggle */}
@@ -2890,31 +3140,49 @@ function VehiclesContent() {
                           {/* Price columns */}
                           <div className={`shrink-0 flex ${hasETO && !hidePoaForCoupon ? 'gap-4' : ''} items-stretch justify-end`}>
                             {/* POA - Pay at Counter (oculto em internacionais quando houver cupom elegível) */}
-                            {!hidePoaForCoupon && (
-                            <div className={`${hasETO ? 'w-[180px]' : 'w-[200px]'} flex flex-col items-end justify-center text-right ${couponNatMode && cardCouponCalc?.eligible ? 'bg-green-50/70 border border-green-200 rounded-lg p-3 relative' : ''}`}>
-                              {couponNatMode && cardCouponCalc?.eligible && (
+                            {!hidePoaForCoupon && (() => {
+                              const poaPromo = !couponNatMode ? car._poaPromo : null;
+                              const hasPoaPromoBadge = Boolean(poaPromo || (appliedPoaPromo && String(car.contractID || '') === String(appliedPoaPromo.contractID || '')));
+                              const hasPoaPromoSavings = Boolean(poaPromo?.hasDiscount && poaPromo.savingsBRL > 0.01);
+                              return (
+                            <div className={`${hasETO ? 'w-[180px]' : 'w-[200px]'} flex flex-col items-end justify-center text-right ${(couponNatMode && cardCouponCalc?.eligible) || hasPoaPromoBadge ? 'bg-green-50/70 border border-green-200 rounded-lg p-3 relative' : ''}`}>
+                              {couponNatMode && cardCouponCalc?.eligible ? (
                                 <span className="mb-1.5 bg-[#008d36] text-white text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap">
                                   🎟️ {cardCouponCalc.appliedPercent}% OFF · Base Rate
                                 </span>
-                              )}
+                              ) : hasPoaPromoBadge ? (
+                                <span className="mb-1.5 bg-[#d6004b] text-white text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap">
+                                  {hasPoaPromoSavings
+                                    ? `🏷️ ${poaPromo.actualDiscountPct}% OFF · Promoção`
+                                    : `🏷️ Promoção POA`}
+                                </span>
+                              ) : null}
                               <span className="text-[10px] text-gray-800 font-medium uppercase tracking-wider mb-2">{t('vehicles.payAtCounter')}</span>
                               <div className="flex flex-col items-end mb-1">
-                                {couponNatMode && cardCouponCalc?.eligible && cardCouponCalc.discountBRL > 0 && (
+                                {couponNatMode && cardCouponCalc?.eligible && cardCouponCalc.discountBRL > 0 ? (
                                   <span className="text-xs text-gray-400 line-through font-medium mb-0.5">
                                     De R$ {fmtPrice(totalBRL_POA > 0 ? totalBRL_POA : totalPricePOA)}
                                   </span>
-                                )}
+                                ) : hasPoaPromoSavings ? (
+                                  <span className="text-xs text-gray-400 line-through font-medium mb-0.5">
+                                    De {poaPromo.regularBRL > 0 ? `R$ ${fmtPrice(poaPromo.regularBRL)}` : `${currency} ${fmtPrice(poaPromo.regularLocal)}`}
+                                  </span>
+                                ) : null}
                                 <div className="text-2xl font-black text-gray-900 leading-none whitespace-nowrap">
                                   {dailyBRL_POA > 0 ? `R$ ${fmtPrice(dailyBRL_POA)}` : `${currency} ${fmtPrice(dailyPOA)}`} <span className="text-xl font-normal text-gray-900">/ dia</span>
                                 </div>
                                 <div className="text-sm text-gray-500 font-medium mt-1">
                                   TOTAL {cardPoaFinalBRL > 0 ? `R$ ${fmtPrice(cardPoaFinalBRL)}` : `${currency} ${fmtPrice(cardPoaFinalLocal)}`}
                                 </div>
-                                {couponNatMode && cardCouponCalc?.eligible && cardCouponCalc.discountBRL > 0 && (
+                                {couponNatMode && cardCouponCalc?.eligible && cardCouponCalc.discountBRL > 0 ? (
                                   <span className="text-[11px] font-bold text-[#008d36] mt-0.5">
                                     Você economiza R$ {fmtPrice(cardCouponCalc.discountBRL)}
                                   </span>
-                                )}
+                                ) : hasPoaPromoSavings ? (
+                                  <span className="text-[11px] font-bold text-[#008d36] mt-0.5">
+                                    Você economiza R$ {fmtPrice(poaPromo.savingsBRL)}
+                                  </span>
+                                ) : null}
                               </div>
                               {/* Age restriction warning */}
                               {(() => {
@@ -2945,7 +3213,8 @@ function VehiclesContent() {
                                 );
                               })()}
                             </div>
-                            )}
+                              );
+                            })()}
 
                             {/* ETO - Pay Now (with markup / coupon when active) */}
                             {hasETO && (() => {
@@ -3227,7 +3496,26 @@ function VehiclesContent() {
                       });
                       const cidForTariff = selectedTariffType === 'ETO'
                         ? (zeroExcessUpgrade ? '56935495' : (selectedCar?._etoCID || '56935466'))
-                        : (selectedCar?.contractID || effectiveContractID || DEFAULT_POA_CID);
+                        : (selectedCar?.contractID || appliedPoaPromo?.contractID || effectiveContractID || DEFAULT_POA_CID);
+                      const poaPromotionPayload: AppliedPoaPromoSummary | null =
+                        selectedTariffType === 'POA' && (selectedCar?._poaPromo || appliedPoaPromo)
+                          ? {
+                              id: selectedCar?._poaPromo?.promoId || appliedPoaPromo?.id || '',
+                              title: selectedCar?._poaPromo?.title || appliedPoaPromo?.title || 'Promoção Aplicada',
+                              subtitle: selectedCar?._poaPromo?.subtitle ?? appliedPoaPromo?.subtitle ?? null,
+                              description: selectedCar?._poaPromo?.description ?? appliedPoaPromo?.description ?? null,
+                              contractID: String(selectedCar?._poaPromo?.contractID || cidForTariff),
+                              advertisedDiscountPct: selectedCar?._poaPromo?.advertisedDiscountPct ?? appliedPoaPromo?.discountValue ?? null,
+                              actualDiscountPct: Number(selectedCar?._poaPromo?.actualDiscountPct || 0),
+                              regularBRL: Number(selectedCar?._poaPromo?.regularBRL || 0),
+                              regularLocal: Number(selectedCar?._poaPromo?.regularLocal || 0),
+                              promoBRL: Number(selectedCar?._poaPromo?.promoBRL || parseFloat(selectedCar?.totalRateEstimateInBookingCurrency || '0') || 0),
+                              promoLocal: Number(selectedCar?._poaPromo?.promoLocal || parseFloat(selectedCar?.totalRateEstimate || '0') || 0),
+                              savingsBRL: Number(selectedCar?._poaPromo?.savingsBRL || 0),
+                              savingsLocal: Number(selectedCar?._poaPromo?.savingsLocal || 0),
+                              termsText: selectedCar?._poaPromo?.termsText ?? appliedPoaPromo?.rules?.termsText ?? null,
+                            }
+                          : null;
                       const enrichedCar = { ...selectedCar, ...quoteTotals, duration: bookingDurationDays };
                       const couponPayload = activeCoupon && step3CouponEval?.eligible ? {
                         code: activeCoupon.code,
@@ -3267,7 +3555,7 @@ function VehiclesContent() {
                             ? Math.max(0, round2(parseFloat(pkgRawCar.totalRateEstimate || '0') - (pkgRawCar.mandatorySnowLocal || 0)))
                             : Math.max(0, round2((parseFloat(selectedCar?.totalRateEstimate || '0') - (selectedCar?.mandatorySnowLocal || 0)) / (1 + (pkgMarginPct > 0 ? pkgMarginPct / 100 : 0)))))
                         : undefined;
-                      const payload = { car: enrichedCar, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload, xrsInsurances: xrsInsurancesPayload, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, payerSplit, etoMarginPercent: pkgMarginPct, packageNetBRL, packageNetLocal, driverAge, xrsLanguage, coupon: couponPayload, stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
+                      const payload = { car: enrichedCar, duration: bookingDurationDays, extras: selectedExtrasMap, xrsEquipment: xrsEquipmentPayload, xrsInsurances: xrsInsurancesPayload, quoteInsurances: quoteInsurances, mandatoryEquipment: selectedCar?.mandatoryEquipmentList || [], pickupStation, returnStation, pickupStationName: stationName || pickupStation, returnStationName: (isOneWay ? returnStationName : stationName) || returnStation, pickupDate, returnDate, pickupTime, returnTime, contractID: cidForTariff, tariffType: selectedTariffType, zeroExcess: zeroExcessUpgrade, selectedProtectionPackage, driverCountry, driverCountryName, stationCountry, quoteMileage, payerSplit, etoMarginPercent: pkgMarginPct, packageNetBRL, packageNetLocal, driverAge, xrsLanguage, coupon: couponPayload, ...(poaPromotionPayload && { poaPromotion: poaPromotionPayload }), stationInfo: pickupStationInfo ? { type: pickupStationInfo.type, hasShuttle: pickupStationInfo.features?.hasShuttle, hasDelivery: pickupStationInfo.features?.hasDelivery, hasCollection: pickupStationInfo.features?.hasCollection } : undefined };
                       sessionStorage.setItem("europcar_booking", JSON.stringify(payload)); sessionStorage.removeItem("europcar_payment_link_token"); sessionStorage.removeItem("europcar_payment_link_customer");
                       try {
                         const sessionId = sessionStorage.getItem("europcar_journey_session");
@@ -3334,6 +3622,29 @@ function VehiclesContent() {
               </div>
 
               <div className="p-8">
+
+              {/* Banner da Promoção CID POA no Passo 3 */}
+              {selectedTariffType === 'POA' && (selectedCar?._poaPromo || appliedPoaPromo) && (
+                <div className="mb-6 bg-rose-50 border-2 border-rose-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-3">
+                    <span className="text-xl">🏷️</span>
+                    <div>
+                      <p className="text-sm font-black text-rose-950">
+                        Promoção POA ativa:{" "}
+                        <span className="font-bold">{selectedCar?._poaPromo?.title || appliedPoaPromo?.title}</span>{" "}
+                        <span className="font-mono text-xs bg-[#d6004b] text-white px-2 py-0.5 rounded ml-1">
+                          CID {selectedCar?._poaPromo?.contractID || appliedPoaPromo?.contractID}
+                        </span>
+                      </p>
+                      <p className="text-xs text-rose-800 mt-0.5">
+                        {selectedCar?._poaPromo?.savingsBRL > 0.01
+                          ? `Economia aplicada nesta categoria: R$ ${fmtPrice(selectedCar._poaPromo.savingsBRL)} (${selectedCar._poaPromo.actualDiscountPct}% OFF sobre a tarifa padrão de R$ ${fmtPrice(selectedCar._poaPromo.regularBRL)}).`
+                          : 'Tarifa promocional Pagar no Balcão (POA) já aplicada ao veículo selecionado.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Banner do Cupom no Passo 3 + aviso se Tarifa Premium for removida em internacional */}
               {activeCoupon && step3CouponEval && (
@@ -3414,7 +3725,7 @@ function VehiclesContent() {
                       });
                       const cidForTariff = selectedTariffType === 'ETO'
                         ? (zeroExcessUpgrade ? '56935495' : (selectedCar?._etoCID || '56935466'))
-                        : (zeroExcessUpgrade ? '56935495' : (selectedCar?.contractID || effectiveContractID || DEFAULT_POA_CID));
+                        : (selectedCar?.contractID || appliedPoaPromo?.contractID || effectiveContractID || DEFAULT_POA_CID);
                       const couponPayload2 = activeCoupon && step3CouponEval?.eligible ? {
                         code: activeCoupon.code,
                         scope: step3CouponEval.scope,

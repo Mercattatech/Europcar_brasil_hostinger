@@ -6,6 +6,7 @@ export const MOVIMENTACOES_MCP_WRITE_TOOL_NAMES: string[] = [
   'configurar_mensagem_recuperacao',
   'configurar_webhook_n8n',
   'disparar_webhook_n8n',
+  'gerenciar_promocao_cid',
 ];
 
 export const MOVIMENTACOES_MCP_TOOLS: AIToolDefinition[] = [
@@ -165,6 +166,46 @@ export const MOVIMENTACOES_MCP_TOOLS: AIToolDefinition[] = [
         dataInicio: { type: 'string', description: 'Para BULK sem eventIds: data inicial BRT (YYYY-MM-DD).' },
         dataFim: { type: 'string', description: 'Para BULK sem eventIds: data final BRT (YYYY-MM-DD).' },
         limit: { type: 'number', description: 'Para BULK sem eventIds: quantidade máxima de disparos (padrão 10, máx. 25).' },
+      },
+    },
+  },
+  {
+    name: 'listar_promocoes_cid',
+    description:
+      'Lista todas as promoções por CID (somente POA / Balcão) cadastradas no /painel/promocoes, com desconto até X%, validade, status da faixa na seleção de carros e regras de elegibilidade.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        apenasAtivas: { type: 'boolean', description: 'true = retorna somente promoções ativas no site.' },
+      },
+    },
+  },
+  {
+    name: 'gerenciar_promocao_cid',
+    description:
+      'Cria, edita, ativa ou pausa uma promoção por CID (somente tarifa POA / Balcão) exibida como faixa "Aplicar promoção" na seleção de veículos. Não aceita CIDs ETO (56935466 / 56935495).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        acao: { type: 'string', enum: ['CRIAR', 'ATUALIZAR', 'ATIVAR', 'DESATIVAR'], description: 'Ação desejada (padrão ATUALIZAR se informar id, senão CRIAR).' },
+        id: { type: 'string', description: 'ID da promoção existente (obrigatório para ATUALIZAR, ATIVAR, DESATIVAR).' },
+        titulo: { type: 'string', description: 'Título da promoção (obrigatório ao criar).' },
+        subtitulo: { type: 'string', description: 'Subtítulo opcional.' },
+        descricao: { type: 'string', description: 'Descrição / regras gerais.' },
+        contractID: { type: 'string', description: 'CID oficial da Europcar XRS (somente POA). Ex.: 55138134.' },
+        descontoMaximoPercent: { type: 'number', description: 'Percentual "até X%" exibido na faixa.' },
+        dataInicio: { type: 'string', description: 'Início de vigência (YYYY-MM-DD).' },
+        dataFim: { type: 'string', description: 'Fim de vigência (YYYY-MM-DD).' },
+        bannerAtivo: { type: 'boolean', description: 'Exibir faixa na seleção de veículos.' },
+        textoBanner: { type: 'string', description: 'Texto personalizado da faixa na seleção de carros.' },
+        textoBotao: { type: 'string', description: 'Texto do link/botão da faixa (padrão: Aplicar promoção).' },
+        paises: { type: 'array', items: { type: 'string' }, description: 'Lista de códigos ISO de país (ex.: ["PT","ES"]). Vazio = todos.' },
+        estacoes: { type: 'array', items: { type: 'string' }, description: 'Lista de códigos de estação (ex.: ["LIST01"]). Vazio = todas.' },
+        minDiarias: { type: 'number', description: 'Mínimo de diárias.' },
+        maxDiarias: { type: 'number', description: 'Máximo de diárias.' },
+        retiradaInicio: { type: 'string', description: 'Data mínima de retirada (YYYY-MM-DD).' },
+        retiradaFim: { type: 'string', description: 'Data máxima de retirada (YYYY-MM-DD).' },
+        termos: { type: 'string', description: 'Texto das condições/asterisco.' },
       },
     },
   },

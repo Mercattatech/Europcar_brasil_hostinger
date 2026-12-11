@@ -256,7 +256,7 @@ test('renderRecoveryMessage, isValidWebhookUrl e buildRecoveryWebhookPayload mon
   );
 });
 
-test('Catálogo MCP registra todas as 7 ferramentas novas e separa corretamente leitura vs escrita', () => {
+test('Catálogo MCP registra todas as 9 ferramentas novas e separa corretamente leitura vs escrita', () => {
   const expectedNames = [
     'consultar_comissoes_xrs',
     'consultar_movimentacoes',
@@ -265,8 +265,10 @@ test('Catálogo MCP registra todas as 7 ferramentas novas e separa corretamente 
     'configurar_mensagem_recuperacao',
     'configurar_webhook_n8n',
     'disparar_webhook_n8n',
+    'listar_promocoes_cid',
+    'gerenciar_promocao_cid',
   ];
-  assert.equal(MOVIMENTACOES_MCP_TOOLS.length, 7);
+  assert.equal(MOVIMENTACOES_MCP_TOOLS.length, 9);
   for (const name of expectedNames) {
     assert.ok(MOVIMENTACOES_MCP_TOOL_NAMES.has(name), `Falta ferramenta MCP: ${name}`);
     const def = MOVIMENTACOES_MCP_TOOLS.find((t) => t.name === name);
@@ -279,8 +281,10 @@ test('Catálogo MCP registra todas as 7 ferramentas novas e separa corretamente 
     'configurar_webhook_n8n',
     'disparar_webhook_n8n',
     'executar_backfill_movimentacoes',
+    'gerenciar_promocao_cid',
   ]);
   assert.equal(writeSet.has('consultar_comissoes_xrs'), false);
   assert.equal(writeSet.has('consultar_movimentacoes'), false);
   assert.equal(writeSet.has('consultar_config_recuperacao'), false);
+  assert.equal(writeSet.has('listar_promocoes_cid'), false);
 });
