@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import {
   computeDisplayMetricsFromDb,
+  computeEuropcarPoaCommissionFromChargeLines,
   computeNoMarkupItemsBrlFromChargeLines,
   computeRealMarkupAudit,
   round2,
@@ -427,6 +428,15 @@ export async function executeMovimentacoesMcpTool(
           couponDiscountBrl,
         });
 
+        const poaCom = computeEuropcarPoaCommissionFromChargeLines({
+          isPoa,
+          status: row.status,
+          operationalStatus: opStatus,
+          chargeLines: chargeLinesArr,
+          exchangeRate: metrics.exchangeRate ?? numOrNull(row.carExchangeRate),
+          currency: metrics.netCurrency ?? (row.carCurrency ? String(row.carCurrency).trim().toUpperCase() : null),
+        });
+
         return {
           resNumber: row.resNumber,
           merchantOrderId: row.merchantOrderId,
@@ -449,6 +459,9 @@ export async function executeMovimentacoesMcpTool(
           counterDueBrl: counterDueBrl !== null ? round2(counterDueBrl) : null,
           couponCode,
           couponDiscountBrl,
+          basicRentalBrl: poaCom.basicRentalBrl,
+          europcarPoaEligible: poaCom.eligibleForCommission,
+          europcarPoaComissaoBrl: poaCom.europcarPoaCommissionBrl,
           ...audit,
         };
       });
@@ -493,11 +506,26 @@ export async function executeMovimentacoesMcpTool(
       let poaCount = 0;
       let matchCount = 0;
       let divergentCount = 0;
+      let poaWithBasicRentalCount = 0;
+      let totalPoaBasicRentalBrl = 0;
+      let totalEuropcarPoaComissaoBrl = 0;
+      let totalEuropcarPoaComissaoCoBrl = 0;
 
       for (const r of filtered) {
         if (r.checkedOut) checkedOutCount += 1;
-        if (r.isPoa) poaCount += 1;
-        else etoCount += 1;
+        if (r.isPoa) {
+          poaCount += 1;
+          if (r.basicRentalBrl !== null) poaWithBasicRentalCount += 1;
+          if (r.europcarPoaEligible && r.basicRentalBrl !== null) {
+            totalPoaBasicRentalBrl += r.basicRentalBrl;
+          }
+          totalEuropcarPoaComissaoBrl += r.europcarPoaComissaoBrl || 0;
+          if (r.checkedOut) {
+            totalEuropcarPoaComissaoCoBrl += r.europcarPoaComissaoBrl || 0;
+          }
+        } else {
+          etoCount += 1;
+        }
         if (r.auditStatus === 'MATCH') matchCount += 1;
         if (r.auditStatus === 'DIVERGENT') divergentCount += 1;
         totalOriginalXrsBrl += r.originalXrsBrl || 0;
@@ -517,6 +545,7 @@ export async function executeMovimentacoesMcpTool(
           totalReservas: filtered.length,
           etoCount,
           poaCount,
+          poaWithBasicRentalCount,
           checkedOutCount,
           matchCount,
           divergentCount,
@@ -528,6 +557,9 @@ export async function executeMovimentacoesMcpTool(
           totalMarkupRealBrl: round2(totalMarkupRealBrl),
           weightedMarkupPercent,
           totalComissaoBrl: round2(totalComissaoBrl),
+          totalPoaBasicRentalBrl: round2(totalPoaBasicRentalBrl),
+          totalEuropcarPoaComissaoBrl: round2(totalEuropcarPoaComissaoBrl),
+          totalEuropcarPoaComissaoCoBrl: round2(totalEuropcarPoaComissaoCoBrl),
         },
         reservas: filtered.slice(0, limit),
       };

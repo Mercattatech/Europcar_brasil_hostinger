@@ -4,8 +4,10 @@ import { checkAdmin } from '@/lib/checkAdmin';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
 import {
   computeDisplayMetricsFromDb,
+  computeEuropcarPoaCommissionFromChargeLines,
   computeNoMarkupItemsBrlFromChargeLines,
   computeRealMarkupAudit,
+  EUROPCAR_POA_COMMISSION_RATE,
   round2,
   type XrsQuoteBreakdown,
 } from '@/lib/commissions/xrsNetExtractor';
@@ -296,7 +298,9 @@ export async function GET(request: Request) {
     const netStatusFilter = (searchParams.get('netStatus') || 'ALL').trim().toUpperCase();
     const auditFilter = (searchParams.get('audit') || 'ALL').trim().toUpperCase();
     const searchQ = (searchParams.get('q') || '').trim().toLowerCase();
-    const isCsvExport = searchParams.get('export') === 'csv';
+    const exportMode = (searchParams.get('export') || '').trim().toLowerCase();
+    const isCsvExport = exportMode === 'csv';
+    const isPoaCsvExport = exportMode === 'csv_poa';
     const page = Math.max(1, Number(searchParams.get('page')) || 1);
     const pageSize = Math.min(100, Math.max(10, Number(searchParams.get('pageSize')) || 25));
 
@@ -381,6 +385,15 @@ export async function GET(request: Request) {
 
       const geraComissao = (tipoPagamento === 'CREDIT_CARD' || tipoPagamento === 'PIX') && row.status !== 'CANCELLED';
 
+      const poaCom = computeEuropcarPoaCommissionFromChargeLines({
+        isPoa,
+        status: row.status,
+        operationalStatus: opStatus,
+        chargeLines: chargeLinesArr,
+        exchangeRate,
+        currency: netCurrency,
+      });
+
       const customerName = `${row.nome || ''} ${row.sobrenome || ''}`.trim() || '—';
       const customerEmail = row.email ? String(row.email) : '';
 
@@ -440,6 +453,13 @@ export async function GET(request: Request) {
         divergenceExplanation: audit.divergenceExplanation,
         baseComissaoBrl: audit.baseComissaoBrl,
         comissaoBrl: audit.comissaoBrl,
+        hasBasicRental: poaCom.hasBasicRental,
+        basicRentalLocal: poaCom.basicRentalLocal,
+        basicRentalBrl: poaCom.basicRentalBrl,
+        basicRentalDiscountBrl: poaCom.basicRentalDiscountBrl,
+        europcarPoaEligible: poaCom.eligibleForCommission,
+        europcarPoaComissaoLocal: poaCom.europcarPoaCommissionLocal,
+        europcarPoaComissaoBrl: poaCom.europcarPoaCommissionBrl,
         // Campos brutos informativos xrsBasePrice (mantidos apenas para transparência/detalhes XRS)
         xrsBasePriceLocal: metrics.netLocal,
         xrsBasePriceBrl: metrics.netBrl,
@@ -516,6 +536,11 @@ export async function GET(request: Request) {
     let etoCount = 0;
     let matchCount = 0;
     let divergentCount = 0;
+    let poaWithBasicRentalCount = 0;
+    let poaCheckedOutCount = 0;
+    let totalPoaBasicRentalBrl = 0;
+    let totalEuropcarPoaComissaoBrl = 0;
+    let totalEuropcarPoaComissaoCoBrl = 0;
 
     for (const r of filtered) {
       if (r.hasNet) {
@@ -530,8 +555,20 @@ export async function GET(request: Request) {
         unavailableNetCount += 1;
       }
 
-      if (r.isPoa) poaCount += 1;
-      else etoCount += 1;
+      if (r.isPoa) {
+        poaCount += 1;
+        if (r.hasBasicRental) poaWithBasicRentalCount += 1;
+        if (r.checkedOut) poaCheckedOutCount += 1;
+        if (r.europcarPoaEligible && r.basicRentalBrl !== null) {
+          totalPoaBasicRentalBrl += r.basicRentalBrl;
+        }
+        totalEuropcarPoaComissaoBrl += r.europcarPoaComissaoBrl || 0;
+        if (r.checkedOut) {
+          totalEuropcarPoaComissaoCoBrl += r.europcarPoaComissaoBrl || 0;
+        }
+      } else {
+        etoCount += 1;
+      }
 
       if (r.auditStatus === 'MATCH') matchCount += 1;
       if (r.auditStatus === 'DIVERGENT') divergentCount += 1;
@@ -554,6 +591,8 @@ export async function GET(request: Request) {
       etoCount,
       matchCount,
       divergentCount,
+      poaWithBasicRentalCount,
+      poaCheckedOutCount,
       totalOriginalXrsBrl: round2(totalOriginalXrsBrl),
       totalMarkupBaseBrl: round2(totalMarkupBaseBrl),
       totalClientBrl: round2(totalClientBrl),
@@ -561,11 +600,121 @@ export async function GET(request: Request) {
       weightedMarkupPercent: totalMarkupBaseBrl > 0 ? round2((totalMarkupRealBrl / totalMarkupBaseBrl) * 100) : null,
       totalBaseComissaoBrl: round2(totalBaseComissaoBrl),
       totalComissaoBrl: round2(totalComissaoBrl),
+      totalPoaBasicRentalBrl: round2(totalPoaBasicRentalBrl),
+      totalEuropcarPoaComissaoBrl: round2(totalEuropcarPoaComissaoBrl),
+      totalEuropcarPoaComissaoCoBrl: round2(totalEuropcarPoaComissaoCoBrl),
       totalOnlineXrsBrl: round2(totalOnlineXrsBrl),
       totalCounterXrsBrl: round2(totalCounterXrsBrl),
       totalCieloPaidBrl: round2(totalCieloPaidBrl),
       totalCouponDiscountBrl: round2(totalCouponDiscountBrl),
     };
+
+    if (isPoaCsvExport) {
+      const poaRows = filtered.filter((r) => r.isPoa);
+      const poaHeaders = [
+        'Reserva',
+        'Pedido',
+        'Data Reserva (BRT)',
+        'Data Retirada',
+        'Data Devolucao',
+        'Estacao Retirada',
+        'Estacao Devolucao',
+        'Categoria',
+        'CID',
+        'Cliente',
+        'Email',
+        'Status Sistema',
+        'Status Operacional XRS',
+        'Check-out Realizado (CO)',
+        'Moeda Origem',
+        'Cambio XRS',
+        'Valor Total XRS (Moeda Origem)',
+        'Valor Total XRS (BRL)',
+        'Basic Rental 00001 (Moeda Origem)',
+        'Basic Rental 00001 (BRL)',
+        'Basic Rental Discount 00005 (BRL)',
+        'Taxa Comissao Europcar POA',
+        'Comissao Europcar POA 10% (Moeda Origem)',
+        'Comissao Europcar POA 10% (BRL)',
+        'Elegivel Comissao',
+      ];
+      const poaLines = [poaHeaders.map(csvCell).join(';')];
+      let poaTotalXrsSum = 0;
+      for (const r of poaRows) {
+        if (r.originalXrsBrl !== null) poaTotalXrsSum += r.originalXrsBrl;
+        poaLines.push(
+          [
+            r.resNumber || '—',
+            r.merchantOrderId,
+            r.createdAtIsoBrt,
+            r.pickupDate || '',
+            r.returnDate || '',
+            r.pickupStation || '',
+            r.returnStation || '',
+            r.carCategory || '',
+            r.contractID || '',
+            r.customerName,
+            r.customerEmail,
+            r.status,
+            r.operationalStatus,
+            r.checkedOut ? 'SIM' : 'NAO',
+            r.netCurrency || '',
+            r.exchangeRate !== null ? r.exchangeRate.toFixed(6).replace('.', ',') : '',
+            r.originalXrsLocal !== null ? r.originalXrsLocal.toFixed(2).replace('.', ',') : '—',
+            r.originalXrsBrl !== null ? r.originalXrsBrl.toFixed(2).replace('.', ',') : '—',
+            r.basicRentalLocal !== null ? r.basicRentalLocal.toFixed(2).replace('.', ',') : '—',
+            r.basicRentalBrl !== null ? r.basicRentalBrl.toFixed(2).replace('.', ',') : '—',
+            r.basicRentalDiscountBrl.toFixed(2).replace('.', ','),
+            `${EUROPCAR_POA_COMMISSION_RATE}%`,
+            r.europcarPoaComissaoLocal !== null ? r.europcarPoaComissaoLocal.toFixed(2).replace('.', ',') : '—',
+            r.europcarPoaComissaoBrl.toFixed(2).replace('.', ','),
+            r.europcarPoaEligible ? 'SIM' : 'NAO',
+          ]
+            .map(csvCell)
+            .join(';')
+        );
+      }
+
+      poaLines.push(
+        [
+          'TOTAIS POA FILTRADAS',
+          `${poaRows.length} reservas POA (${totals.poaWithBasicRentalCount} c/ Basic Rental)`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          `${totals.poaCheckedOutCount} CO`,
+          'BRL',
+          '',
+          '',
+          round2(poaTotalXrsSum).toFixed(2).replace('.', ','),
+          '',
+          totals.totalPoaBasicRentalBrl.toFixed(2).replace('.', ','),
+          '',
+          `${EUROPCAR_POA_COMMISSION_RATE}%`,
+          '',
+          totals.totalEuropcarPoaComissaoBrl.toFixed(2).replace('.', ','),
+          '',
+        ]
+          .map(csvCell)
+          .join(';')
+      );
+
+      return new NextResponse('\uFEFF' + poaLines.join('\n'), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="comissao-europcar-poa-10pct_${toBrtDateString(new Date())}.csv"`,
+        },
+      });
+    }
 
     if (isCsvExport) {
       const headers = [
@@ -604,6 +753,10 @@ export async function GET(request: Request) {
         'Motivo Divergencia',
         'Base Comissao (BRL)',
         `Comissao (${rate}%) BRL`,
+        'Basic Rental 00001 (Moeda Origem)',
+        'Basic Rental 00001 (BRL)',
+        'Comissao Europcar POA 10% (Moeda Origem)',
+        'Comissao Europcar POA 10% (BRL)',
         'xrsBasePrice Informativo (Moeda Origem)',
         'Opcionais Type O Fora do Net (BRL)',
         'Origem Snapshot XRS',
@@ -648,6 +801,10 @@ export async function GET(request: Request) {
             r.divergenceShortLabel || '',
             r.baseComissaoBrl !== null ? r.baseComissaoBrl.toFixed(2).replace('.', ',') : '—',
             r.comissaoBrl.toFixed(2).replace('.', ','),
+            r.basicRentalLocal !== null ? r.basicRentalLocal.toFixed(2).replace('.', ',') : '—',
+            r.basicRentalBrl !== null ? r.basicRentalBrl.toFixed(2).replace('.', ',') : '—',
+            r.europcarPoaComissaoLocal !== null ? r.europcarPoaComissaoLocal.toFixed(2).replace('.', ',') : '—',
+            r.europcarPoaComissaoBrl.toFixed(2).replace('.', ','),
             r.xrsBasePriceLocal !== null ? r.xrsBasePriceLocal.toFixed(2).replace('.', ',') : '—',
             r.optionalTotalBrl ? r.optionalTotalBrl.toFixed(2).replace('.', ',') : '0,00',
             r.xrsSource || '',
@@ -694,6 +851,10 @@ export async function GET(request: Request) {
           '',
           totals.totalBaseComissaoBrl.toFixed(2).replace('.', ','),
           totals.totalComissaoBrl.toFixed(2).replace('.', ','),
+          '',
+          totals.totalPoaBasicRentalBrl.toFixed(2).replace('.', ','),
+          '',
+          totals.totalEuropcarPoaComissaoBrl.toFixed(2).replace('.', ','),
           '',
           '',
           '',
@@ -742,6 +903,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       rate,
+      europcarPoaRate: EUROPCAR_POA_COMMISSION_RATE,
       stations: Array.from(stationsSet).sort(),
       totals,
       pagination: {

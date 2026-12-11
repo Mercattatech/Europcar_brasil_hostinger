@@ -115,6 +115,13 @@ interface ReservationRow {
   divergenceExplanation?: string | null;
   baseComissaoBrl: number | null;
   comissaoBrl: number;
+  hasBasicRental: boolean;
+  basicRentalLocal: number | null;
+  basicRentalBrl: number | null;
+  basicRentalDiscountBrl: number;
+  europcarPoaEligible: boolean;
+  europcarPoaComissaoLocal: number | null;
+  europcarPoaComissaoBrl: number;
   xrsBasePriceLocal: number | null;
   xrsBasePriceBrl: number | null;
   optionalTotalBrl: number;
@@ -452,6 +459,12 @@ export default function PainelComissoesXrsPage() {
     window.location.href = `/api/admin/comissoes-xrs?${params.toString()}`;
   };
 
+  const exportPoaCsv = () => {
+    const params = buildFilterParams();
+    params.set("export", "csv_poa");
+    window.location.href = `/api/admin/comissoes-xrs?${params.toString()}`;
+  };
+
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
@@ -512,6 +525,14 @@ export default function PainelComissoesXrsPage() {
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer"
           >
             Exportar CSV ({totals?.count ?? pagination.totalItems})
+          </button>
+          <button
+            onClick={exportPoaCsv}
+            disabled={loading || (totals?.poaCount ?? 0) === 0}
+            className="px-3.5 py-2 rounded-lg bg-cyan-700 hover:bg-cyan-600 disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer"
+            title="Exporta relatório específico das reservas POA com Basic Rental (00001) e Comissão 10% da Europcar Brasil"
+          >
+            Relatório POA 10% ({totals?.poaCount ?? 0})
           </button>
         </div>
       </div>
@@ -732,7 +753,7 @@ export default function PainelComissoesXrsPage() {
 
       {/* KPIs respeitando os filtros */}
       {totals && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
             <div className="text-xs text-gray-400">Valor Original XRS (NET Real)</div>
             <div className="text-xl font-bold text-white mt-1">{fmtBrl(totals.totalOriginalXrsBrl)}</div>
@@ -766,10 +787,21 @@ export default function PainelComissoesXrsPage() {
           </div>
 
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="text-xs text-gray-400">Comissão ({rate}%) / Check-outs</div>
+            <div className="text-xs text-gray-400">Sua Comissão ({rate}%) · ETO</div>
             <div className="text-xl font-bold text-amber-300 mt-1">{fmtBrl(totals.totalComissaoBrl)}</div>
             <div className="text-[11px] text-purple-300 mt-1">
               Base: {fmtBrl(totals.totalBaseComissaoBrl)} · CO: <strong>{totals.checkedOutCount}/{totals.count}</strong>
+            </div>
+          </div>
+
+          <div className="bg-gray-900 border border-cyan-800/70 rounded-xl p-4">
+            <div className="text-xs text-cyan-200/90">Comissão Europcar POA (10%)</div>
+            <div className="text-xl font-bold text-cyan-300 mt-1">{fmtBrl(totals.totalEuropcarPoaComissaoBrl)}</div>
+            <div className="text-[11px] text-gray-300 mt-1">
+              Basic Rental: {fmtBrl(totals.totalPoaBasicRentalBrl)}
+            </div>
+            <div className="text-[11px] text-cyan-300/80 mt-0.5">
+              CO: {fmtBrl(totals.totalEuropcarPoaComissaoCoBrl)} ({totals.poaWithBasicRentalCount}/{totals.poaCount} POA)
             </div>
           </div>
         </div>
@@ -852,19 +884,20 @@ export default function PainelComissoesXrsPage() {
                   </div>
                 </th>
                 <th className="py-3 px-3 text-right">Comissão ({rate}%)</th>
+                <th className="py-3 px-3 text-right text-cyan-300">Comissão Europcar POA (10%)</th>
                 <th className="py-3 px-3">Valores XRS Separados</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800/80">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-gray-400">
+                  <td colSpan={10} className="py-12 text-center text-gray-400">
                     Carregando reservas e auditoria XRS...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-gray-400">
+                  <td colSpan={10} className="py-12 text-center text-gray-400">
                     Nenhuma reserva encontrada para os filtros selecionados.
                   </td>
                 </tr>
@@ -1116,7 +1149,7 @@ export default function PainelComissoesXrsPage() {
                           )}
                         </td>
 
-                        {/* Comissão */}
+                        {/* Comissão (7,5% ETO) */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           {r.isPoa ? (
                             <span className="text-gray-500">R$ 0,00</span>
@@ -1129,6 +1162,49 @@ export default function PainelComissoesXrsPage() {
                             </div>
                           ) : (
                             <span className="text-gray-500">{r.geraComissao ? "—" : "R$ 0,00"}</span>
+                          )}
+                        </td>
+
+                        {/* Comissão Europcar Brasil POA (10% sobre Basic Rental 00001) */}
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {r.isPoa ? (
+                            r.hasBasicRental ? (
+                              r.europcarPoaEligible ? (
+                                <div>
+                                  <div className="font-bold text-cyan-300">
+                                    {fmtBrl(r.europcarPoaComissaoBrl)}
+                                  </div>
+                                  {r.europcarPoaComissaoLocal !== null &&
+                                    r.netCurrency &&
+                                    r.netCurrency !== "BRL" && (
+                                      <div className="text-[10px] text-cyan-200/75">
+                                        {fmtMoney(r.europcarPoaComissaoLocal, r.netCurrency)}
+                                      </div>
+                                    )}
+                                  <div className="text-[10px] text-gray-400">
+                                    Basic Rental: {fmtBrl(r.basicRentalBrl)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div className="text-gray-500">R$ 0,00</div>
+                                  <div className="text-[10px] text-gray-500">
+                                    Cancelada/NS (BR: {fmtBrl(r.basicRentalBrl)})
+                                  </div>
+                                </div>
+                              )
+                            ) : (
+                              <div>
+                                <div className="text-gray-500">—</div>
+                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-gray-800 text-amber-300 border border-amber-500/30 text-[10px]">
+                                  Basic Rental indisponível
+                                </span>
+                              </div>
+                            )
+                          ) : (
+                            <span className="text-gray-600 text-[11px]" title="Aplicável apenas a reservas POA">
+                              —
+                            </span>
                           )}
                         </td>
 
@@ -1161,7 +1237,7 @@ export default function PainelComissoesXrsPage() {
                       {/* Explicação simples do motivo de divergência da reserva */}
                       {openDivergenceId === r.id && r.auditStatus === "DIVERGENT" && (
                         <tr className="bg-amber-950/25 border-b border-amber-700/40">
-                          <td colSpan={9} className="px-4 py-3">
+                          <td colSpan={10} className="px-4 py-3">
                             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 text-xs">
                               <div className="space-y-1.5 max-w-3xl">
                                 <div className="flex items-center gap-2 font-semibold text-amber-300">
@@ -1213,7 +1289,7 @@ export default function PainelComissoesXrsPage() {
                       {/* Detalhes expansíveis: TODOS os valores vindos do XRS separados */}
                       {isOpen && (
                         <tr className="bg-gray-950/90 border-b border-gray-800">
-                          <td colSpan={9} className="p-4">
+                          <td colSpan={10} className="p-4">
                             {!r.xrsBreakdown ? (
                               <div className="text-gray-400 text-xs">
                                 Nenhum XML do XRS foi carregado para esta reserva ainda. Clique em &quot;1. Carregar pendentes&quot; ou &quot;2. Buscar faltantes no XRS&quot;.
@@ -1308,29 +1384,47 @@ export default function PainelComissoesXrsPage() {
                                     <div className="text-[11px] text-gray-500">Sem chargeLines registradas.</div>
                                   ) : (
                                     <div className="max-h-56 overflow-y-auto divide-y divide-gray-800 text-[11px]">
-                                      {r.xrsBreakdown.chargeLines.map((cl, idx) => (
-                                        <div key={idx} className="py-1.5 flex items-center justify-between gap-2">
-                                          <div>
-                                            <span className="text-white font-medium">{cl.chrgTyDesc || cl.chrgTy}</span>{" "}
-                                            <span className="text-gray-500">
-                                              ({cl.chrgTy}
-                                              {cl.auxK ? `/${cl.auxK}` : ""})
-                                            </span>{" "}
-                                            <span
-                                              className={`ml-1 px-1 py-0.5 rounded text-[10px] ${
-                                                cl.payerSide === "online"
-                                                  ? "bg-teal-950 text-teal-300"
-                                                  : "bg-amber-950 text-amber-300"
-                                              }`}
-                                            >
-                                              {cl.payerSide === "online" ? `BA ${cl.businessAccount}` : "Balcão"}
-                                            </span>
+                                      {r.xrsBreakdown.chargeLines.map((cl, idx) => {
+                                        const isPoaBasicRentalLine =
+                                          r.isPoa &&
+                                          (String(cl.chrgTy || "").trim() === "00001" ||
+                                            /^basic\s+rental$/i.test(String(cl.chrgTyDesc || "").trim()));
+                                        return (
+                                          <div
+                                            key={idx}
+                                            className={`py-1.5 flex items-center justify-between gap-2 ${
+                                              isPoaBasicRentalLine
+                                                ? "bg-cyan-950/35 px-2 rounded border border-cyan-700/50"
+                                                : ""
+                                            }`}
+                                          >
+                                            <div>
+                                              <span className="text-white font-medium">{cl.chrgTyDesc || cl.chrgTy}</span>{" "}
+                                              <span className="text-gray-500">
+                                                ({cl.chrgTy}
+                                                {cl.auxK ? `/${cl.auxK}` : ""})
+                                              </span>{" "}
+                                              <span
+                                                className={`ml-1 px-1 py-0.5 rounded text-[10px] ${
+                                                  cl.payerSide === "online"
+                                                    ? "bg-teal-950 text-teal-300"
+                                                    : "bg-amber-950 text-amber-300"
+                                                }`}
+                                              >
+                                                {cl.payerSide === "online" ? `BA ${cl.businessAccount}` : "Balcão"}
+                                              </span>
+                                              {isPoaBasicRentalLine && (
+                                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-cyan-900/70 text-cyan-200 border border-cyan-500/40 text-[10px] font-semibold">
+                                                  Base 10% Europcar POA ({fmtBrl(r.europcarPoaComissaoBrl)})
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-right whitespace-nowrap font-mono">
+                                              {fmtMoney(cl.price, r.netCurrency)} · {fmtBrl(cl.priceInBookingCurrency)}
+                                            </div>
                                           </div>
-                                          <div className="text-right whitespace-nowrap font-mono">
-                                            {fmtMoney(cl.price, r.netCurrency)} · {fmtBrl(cl.priceInBookingCurrency)}
-                                          </div>
-                                        </div>
-                                      ))}
+                                        );
+                                      })}
                                     </div>
                                   )}
                                 </div>
@@ -1471,6 +1565,12 @@ export default function PainelComissoesXrsPage() {
                     <div>{fmtBrl(totals.totalComissaoBrl)}</div>
                     <div className="text-[10px] font-normal text-gray-400">
                       Base: {fmtBrl(totals.totalBaseComissaoBrl)}
+                    </div>
+                  </td>
+                  <td className="py-3 px-3 text-right text-cyan-300 whitespace-nowrap">
+                    <div>{fmtBrl(totals.totalEuropcarPoaComissaoBrl)}</div>
+                    <div className="text-[10px] font-normal text-gray-400">
+                      Basic Rental: {fmtBrl(totals.totalPoaBasicRentalBrl)}
                     </div>
                   </td>
                   <td className="py-3 px-3 text-[11px] font-normal text-gray-300">

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractXrsNetFromXml,
   computeDisplayMetricsFromDb,
+  computeEuropcarPoaCommissionFromChargeLines,
   toPrismaXrsNetData,
   computeRealMarkupAudit,
   computeNoMarkupItemsBrlFromChargeLines,
@@ -342,4 +343,68 @@ test('Auditoria Markup Real — Explica divergência EXTRAS_OR_SNOW_ZERO e HIGHE
   });
   assert.equal(higher.auditStatus, 'DIVERGENT');
   assert.equal(higher.divergenceReasonCode, 'HIGHER_THAN_SET_MARKUP');
+});
+
+test('Comissão Europcar Brasil POA — 10% somente sobre Basic Rental (00001) na reserva real 1209972538', () => {
+  const poaChargeLines = [
+    { chrgTy: '00028', auxK: '', chrgTyDesc: 'VAT', chrgPct: 16, price: 81.05, priceInBookingCurrency: 521.79, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00024', auxK: '', chrgTyDesc: 'Airport Surcharge', chrgPct: null, price: 66.72, priceInBookingCurrency: 425.34, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00684', auxK: 'PREMIUM', chrgTyDesc: 'PREMIUM PROTECTION PACKAGE', chrgPct: null, price: 134.95, priceInBookingCurrency: 860.30, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00005', auxK: '', chrgTyDesc: 'Basic Rental-Discount', chrgPct: null, price: -77.47, priceInBookingCurrency: -493.87, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00048', auxK: '', chrgTyDesc: 'Basic Rental-Free Miles', chrgPct: null, price: 0, priceInBookingCurrency: 0, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+    { chrgTy: '00001', auxK: '', chrgTyDesc: 'Basic Rental', chrgPct: null, price: 387.35, priceInBookingCurrency: 2469.35, payerSide: 'counter', businessAccount: null, dvrName: 'Driver' },
+  ];
+
+  // 1. POA Sold (S): Europcar recebe 10% de Basic Rental (EUR 387,35 / R$ 2.469,35); usuário recebe R$ 0,00
+  const sold = computeEuropcarPoaCommissionFromChargeLines({
+    isPoa: true,
+    status: 'CONFIRMED_NON_PREPAID',
+    operationalStatus: 'S',
+    chargeLines: poaChargeLines,
+    exchangeRate: 6.374979,
+    currency: 'EUR',
+  });
+  assert.equal(sold.hasBasicRental, true);
+  assert.equal(sold.eligibleForCommission, true);
+  assert.equal(sold.basicRentalLocal, 387.35);
+  assert.equal(sold.basicRentalBrl, 2469.35);
+  assert.equal(sold.basicRentalDiscountBrl, -493.87);
+  assert.equal(sold.europcarPoaCommissionLocal, 38.74);
+  assert.equal(sold.europcarPoaCommissionBrl, 246.94);
+
+  const userPoaAudit = computeRealMarkupAudit({
+    isPoa: true,
+    tipoPagamento: 'BALCAO',
+    status: 'CONFIRMED_NON_PREPAID',
+    commissionRate: 7.5,
+    totalXrsBrl: 3782.91,
+    onlineDueBrl: 0,
+    counterDueBrl: 3782.91,
+    cieloPaidBrl: 0,
+  });
+  assert.equal(userPoaAudit.comissaoBrl, 0);
+
+  // 2. POA Cancelada (CC) ou No-Show (NS) não gera comissão
+  const cancelled = computeEuropcarPoaCommissionFromChargeLines({
+    isPoa: true,
+    status: 'CANCELLED',
+    operationalStatus: 'CC',
+    chargeLines: poaChargeLines,
+    exchangeRate: 6.374979,
+    currency: 'EUR',
+  });
+  assert.equal(cancelled.eligibleForCommission, false);
+  assert.equal(cancelled.europcarPoaCommissionBrl, 0);
+
+  // 3. ETO nunca gera comissão Europcar POA
+  const eto = computeEuropcarPoaCommissionFromChargeLines({
+    isPoa: false,
+    status: 'CONFIRMED_PREPAID',
+    operationalStatus: 'S',
+    chargeLines: poaChargeLines,
+    exchangeRate: 6.374979,
+    currency: 'EUR',
+  });
+  assert.equal(eto.eligibleForCommission, false);
+  assert.equal(eto.europcarPoaCommissionBrl, 0);
 });

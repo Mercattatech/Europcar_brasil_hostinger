@@ -612,6 +612,144 @@ export function computeNoMarkupItemsBrlFromChargeLines(
  * Calcula e comprova o Markup Real Aplicado comparando o NET oficial do XRS (totalRateEstimate)
  * com o valor efetivamente cobrado do cliente (Cielo + Balcão) e o % configurado no /painel/margem.
  */
+export const EUROPCAR_POA_COMMISSION_RATE = 10;
+
+export interface EuropcarPoaCommissionResult {
+  hasBasicRental: boolean;
+  basicRentalLocal: number | null;
+  basicRentalBrl: number | null;
+  basicRentalDiscountLocal: number;
+  basicRentalDiscountBrl: number;
+  commissionRate: number;
+  europcarPoaCommissionLocal: number | null;
+  europcarPoaCommissionBrl: number;
+  eligibleForCommission: boolean;
+}
+
+/**
+ * Calcula a comissão da Europcar Brasil sobre reservas POA (Pagar no Balcão):
+ * 10% exclusivamente sobre o item Basic Rental (chrgTy = "00001") da XRS.
+ * Reservas canceladas / no-show / recusadas ficam inelegíveis (R$ 0,00).
+ * Reservas ETO não entram nesta regra (comissão POA = 0).
+ */
+export function computeEuropcarPoaCommissionFromChargeLines(params: {
+  isPoa: boolean;
+  status: string;
+  operationalStatus?: string | null;
+  chargeLines: XrsChargeLineBreakdown[] | null | undefined;
+  exchangeRate?: number | null;
+  currency?: string | null;
+  commissionRate?: number;
+}): EuropcarPoaCommissionResult {
+  const rate =
+    params.commissionRate !== undefined && Number.isFinite(Number(params.commissionRate))
+      ? Number(params.commissionRate)
+      : EUROPCAR_POA_COMMISSION_RATE;
+
+  const op = String(params.operationalStatus || '').trim().toUpperCase();
+  const isCancelledOrNoShow =
+    params.status === 'CANCELLED' ||
+    op === 'CC' ||
+    op === 'CP' ||
+    op === 'TD' ||
+    op === 'NS';
+
+  const eligibleForCommission = Boolean(params.isPoa && !isCancelledOrNoShow);
+  const lines = Array.isArray(params.chargeLines) ? params.chargeLines : [];
+
+  let basicRentalLines = lines.filter((cl) => String(cl?.chrgTy || '').trim() === '00001');
+  if (basicRentalLines.length === 0) {
+    basicRentalLines = lines.filter((cl) =>
+      /^basic\s+rental$/i.test(String(cl?.chrgTyDesc || '').trim())
+    );
+  }
+
+  let discountLocalRaw = 0;
+  let discountBrlRaw = 0;
+  for (const cl of lines) {
+    const chrgTy = String(cl?.chrgTy || '').trim();
+    const desc = String(cl?.chrgTyDesc || '').trim();
+    if (chrgTy === '00005' || /basic\s+rental[\s-]*discount/i.test(desc)) {
+      discountLocalRaw += Number(cl?.price) || 0;
+      discountBrlRaw += Number(cl?.priceInBookingCurrency) || 0;
+    }
+  }
+
+  if (basicRentalLines.length === 0) {
+    return {
+      hasBasicRental: false,
+      basicRentalLocal: null,
+      basicRentalBrl: null,
+      basicRentalDiscountLocal: round2(discountLocalRaw),
+      basicRentalDiscountBrl: round2(discountBrlRaw),
+      commissionRate: rate,
+      europcarPoaCommissionLocal: null,
+      europcarPoaCommissionBrl: 0,
+      eligibleForCommission,
+    };
+  }
+
+  let rawLocal = 0;
+  let rawBrl = 0;
+  for (const cl of basicRentalLines) {
+    rawLocal += Number(cl?.price) || 0;
+    rawBrl += Number(cl?.priceInBookingCurrency) || 0;
+  }
+
+  const cur = String(params.currency || '').trim().toUpperCase();
+  const ex = params.exchangeRate !== null && params.exchangeRate !== undefined ? Number(params.exchangeRate) : NaN;
+  if (rawBrl <= 0 && rawLocal > 0) {
+    if (cur === 'BRL') {
+      rawBrl = rawLocal;
+    } else if (Number.isFinite(ex) && ex > 0) {
+      rawBrl = rawLocal * ex;
+    }
+  }
+
+  if (discountBrlRaw === 0 && discountLocalRaw !== 0) {
+    if (cur === 'BRL') {
+      discountBrlRaw = discountLocalRaw;
+    } else if (Number.isFinite(ex) && ex > 0) {
+      discountBrlRaw = discountLocalRaw * ex;
+    }
+  }
+
+  if (rawBrl <= 0 && rawLocal <= 0) {
+    return {
+      hasBasicRental: false,
+      basicRentalLocal: null,
+      basicRentalBrl: null,
+      basicRentalDiscountLocal: round2(discountLocalRaw),
+      basicRentalDiscountBrl: round2(discountBrlRaw),
+      commissionRate: rate,
+      europcarPoaCommissionLocal: null,
+      europcarPoaCommissionBrl: 0,
+      eligibleForCommission,
+    };
+  }
+
+  const basicRentalLocal = round2(rawLocal);
+  const basicRentalBrl = round2(rawBrl);
+  const europcarPoaCommissionLocal = eligibleForCommission
+    ? round2(rawLocal * (rate / 100))
+    : 0;
+  const europcarPoaCommissionBrl = eligibleForCommission
+    ? round2(rawBrl * (rate / 100))
+    : 0;
+
+  return {
+    hasBasicRental: true,
+    basicRentalLocal,
+    basicRentalBrl,
+    basicRentalDiscountLocal: round2(discountLocalRaw),
+    basicRentalDiscountBrl: round2(discountBrlRaw),
+    commissionRate: rate,
+    europcarPoaCommissionLocal,
+    europcarPoaCommissionBrl,
+    eligibleForCommission,
+  };
+}
+
 export function computeRealMarkupAudit(params: RealMarkupAuditParams): RealMarkupAuditResult {
   const {
     isPoa,
