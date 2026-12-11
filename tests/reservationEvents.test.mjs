@@ -4,6 +4,19 @@ import {
   buildReservationEventRecord,
   mapOperationalStatusToEventType,
 } from '../src/lib/reservations/reservationEventBuilder.ts';
+import {
+  ALL_RESERVATION_EVENT_TYPES,
+  buildRecoveryWebhookPayload,
+  getDefaultRecoveryConfig,
+  isValidWebhookUrl,
+  mergeRecoveryConfig,
+  renderRecoveryMessage,
+} from '../src/lib/reservations/recoveryConfig.ts';
+import {
+  MOVIMENTACOES_MCP_TOOLS,
+  MOVIMENTACOES_MCP_TOOL_NAMES,
+  MOVIMENTACOES_MCP_WRITE_TOOL_NAMES,
+} from '../src/lib/mcp/movimentacoesToolDefs.ts';
 
 test('mapOperationalStatusToEventType mapeia todas as transições do ciclo de vida', () => {
   assert.equal(
@@ -170,4 +183,104 @@ test('buildReservationEventRecord força markup 0 e comissão 0 em reservas POA 
   assert.equal(rec.newStatus, 'CANCELLED');
   assert.equal(rec.previousOpStatus, 'S');
   assert.equal(rec.newOpStatus, 'CC');
+});
+
+test('recoveryConfig fornece templates padrão para todos os 10 status e faz merge defensivo', () => {
+  const defaults = getDefaultRecoveryConfig();
+  for (const evType of ALL_RESERVATION_EVENT_TYPES) {
+    assert.ok(defaults.templates[evType], `Template ausente para ${evType}`);
+    assert.ok(defaults.templates[evType].message.length > 20);
+  }
+  assert.equal(defaults.templates.CANCELADA.enabled, true);
+  assert.equal(defaults.templates.NO_SHOW.enabled, true);
+  assert.equal(defaults.templates.PIX_GERADO.enabled, true);
+  assert.equal(defaults.templates.EMITIDA.enabled, false);
+
+  const merged = mergeRecoveryConfig(JSON.stringify({
+    webhookUrl: 'https://n8n.exemplo.com/webhook/europcar',
+    webhookEnabled: true,
+    templates: {
+      CANCELADA: { enabled: false, message: 'Oi {{primeiro_nome}}!' },
+    },
+  }));
+  assert.equal(merged.webhookUrl, 'https://n8n.exemplo.com/webhook/europcar');
+  assert.equal(merged.webhookEnabled, true);
+  assert.equal(merged.templates.CANCELADA.enabled, false);
+  assert.equal(merged.templates.CANCELADA.message, 'Oi {{primeiro_nome}}!');
+  assert.ok(merged.templates.NO_SHOW.message.length > 20);
+});
+
+test('renderRecoveryMessage, isValidWebhookUrl e buildRecoveryWebhookPayload montam payload completo para n8n', () => {
+  assert.equal(isValidWebhookUrl('https://n8n.minhaempresa.com/webhook/abc'), true);
+  assert.equal(isValidWebhookUrl('http://localhost:5678/webhook-test/abc'), true);
+  assert.equal(isValidWebhookUrl('ftp://invalido.com'), false);
+  assert.equal(isValidWebhookUrl('javascript:alert(1)'), false);
+
+  const cfg = getDefaultRecoveryConfig();
+  cfg.templates.CANCELADA.message =
+    'Olá {{primeiro_nome}}, reserva {{reserva}} em {{estacao_retirada}} dia {{data_retirada}} valor {{valor_total}} ({{cupom}}).';
+
+  const payload = buildRecoveryWebhookPayload(
+    {
+      id: 'ev-1',
+      eventType: 'CANCELADA',
+      eventAt: '2026-12-10T23:00:00.000Z',
+      source: 'CANCEL_API',
+      reason: 'Cliente cancelou',
+      resNumber: '1209998887',
+      merchantOrderId: 'ORD999',
+      customerName: 'Carlos Alberto',
+      customerEmail: 'carlos@exemplo.com',
+      customerPhone: '(11) 98765-4321',
+      pickupStation: 'FCOT01',
+      pickupDate: '2027-01-15',
+      returnDate: '2027-01-20',
+      clientTotalBrl: 1234.56,
+      couponCode: 'EURO5',
+    },
+    cfg,
+    'AUTO'
+  );
+
+  assert.equal(payload.trigger, 'AUTO');
+  assert.equal(payload.customer.firstName, 'Carlos');
+  assert.equal(payload.customer.phoneDigits, '5511987654321');
+  assert.ok(payload.customer.whatsappUrl?.startsWith('https://wa.me/5511987654321?text='));
+  assert.equal(
+    payload.recovery.renderedMessage,
+    'Olá Carlos, reserva 1209998887 em FCOT01 dia 15/01/2027 valor R$ 1.234,56 (EURO5).'
+  );
+  assert.equal(
+    renderRecoveryMessage('Teste {{nome_completo}}', { eventType: 'EMITIDA', customerName: 'Ana Paula' }),
+    'Teste Ana Paula'
+  );
+});
+
+test('Catálogo MCP registra todas as 7 ferramentas novas e separa corretamente leitura vs escrita', () => {
+  const expectedNames = [
+    'consultar_comissoes_xrs',
+    'consultar_movimentacoes',
+    'executar_backfill_movimentacoes',
+    'consultar_config_recuperacao',
+    'configurar_mensagem_recuperacao',
+    'configurar_webhook_n8n',
+    'disparar_webhook_n8n',
+  ];
+  assert.equal(MOVIMENTACOES_MCP_TOOLS.length, 7);
+  for (const name of expectedNames) {
+    assert.ok(MOVIMENTACOES_MCP_TOOL_NAMES.has(name), `Falta ferramenta MCP: ${name}`);
+    const def = MOVIMENTACOES_MCP_TOOLS.find((t) => t.name === name);
+    assert.ok(def && def.description.length > 15 && def.inputSchema?.type === 'object');
+  }
+
+  const writeSet = new Set(MOVIMENTACOES_MCP_WRITE_TOOL_NAMES);
+  assert.deepEqual(Array.from(writeSet).sort(), [
+    'configurar_mensagem_recuperacao',
+    'configurar_webhook_n8n',
+    'disparar_webhook_n8n',
+    'executar_backfill_movimentacoes',
+  ]);
+  assert.equal(writeSet.has('consultar_comissoes_xrs'), false);
+  assert.equal(writeSet.has('consultar_movimentacoes'), false);
+  assert.equal(writeSet.has('consultar_config_recuperacao'), false);
 });

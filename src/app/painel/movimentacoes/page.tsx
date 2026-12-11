@@ -1,6 +1,17 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import {
+  ALL_RESERVATION_EVENT_TYPES,
+  RECOVERY_TEMPLATE_VARIABLES,
+  buildWhatsAppRecoveryUrl,
+  getDefaultRecoveryConfig,
+  mergeRecoveryConfig,
+  renderRecoveryMessage,
+  type MovimentacoesRecoveryConfig,
+  type RecoveryEventLike,
+} from "@/lib/reservations/recoveryConfig";
+import type { ReservationEventType } from "@/lib/reservations/reservationEventBuilder";
 
 type PeriodPreset = "TODAY" | "YESTERDAY" | "7D" | "30D" | "THIS_MONTH" | "ALL";
 type PaymentFilter = "ALL" | "CARD_PIX" | "CREDIT_CARD" | "PIX" | "BALCAO" | "PIX_PENDING";
@@ -117,18 +128,36 @@ function fmtDateBr(iso: string | null | undefined): string {
   return `${d}/${m}/${y}`;
 }
 
-function buildWhatsAppUrl(phone: string | null | undefined, resNumber: string | null, customerName: string | null): string | null {
-  if (!phone) return null;
-  let digits = phone.replace(/\D/g, "");
-  if (!digits || digits.length < 8) return null;
-  if (digits.length === 10 || digits.length === 11) {
-    digits = `55${digits}`;
-  }
-  const firstName = (customerName || "").trim().split(/\s+/)[0] || "cliente";
-  const ref = resNumber ? `reserva ${resNumber}` : "sua cotação na Europcar Brasil";
-  const text = encodeURIComponent(`Olá ${firstName}! Aqui é da Europcar Brasil sobre ${ref}. Posso ajudar a retomar seu aluguel de carro?`);
-  return `https://wa.me/${digits}?text=${text}`;
+function buildWhatsAppWithTemplate(
+  ev: EventRow,
+  config: MovimentacoesRecoveryConfig
+): string | null {
+  const evType = ev.eventType as ReservationEventType;
+  const tpl = config.templates[evType] || config.templates.STATUS_ATUALIZADO;
+  const rendered = renderRecoveryMessage(tpl.message, ev, tpl.label);
+  return buildWhatsAppRecoveryUrl(ev.customerPhone, rendered);
 }
+
+const SAMPLE_PREVIEW_EVENT: RecoveryEventLike = {
+  eventType: "CANCELADA",
+  resNumber: "1209999999",
+  merchantOrderId: "ORD_EXEMPLO",
+  reason: "Cancelada pelo cliente",
+  customerName: "João da Silva",
+  customerEmail: "joao@exemplo.com",
+  customerPhone: "(11) 99999-8888",
+  pickupStation: "FCOT01",
+  returnStation: "FCOT01",
+  pickupDate: "2027-01-15",
+  returnDate: "2027-01-22",
+  carCategory: "CDMR",
+  carName: "Volkswagen Golf ou similar",
+  tariffType: "ETO",
+  paymentMethod: "CREDIT_CARD",
+  clientTotalBrl: 2312.5,
+  originalXrsBrl: 1850.0,
+  couponCode: "EURO5",
+};
 
 export default function PainelMovimentacoesPage() {
   const initialRange = default30DaysRange();
@@ -162,6 +191,31 @@ export default function PainelMovimentacoesPage() {
   const [backfilling, setBackfilling] = useState<boolean>(false);
   const [backfillMsg, setBackfillMsg] = useState<string>("");
   const stopBackfillRef = useRef<boolean>(false);
+
+  // Mensagens de recuperação & Webhook n8n
+  const [recoveryConfig, setRecoveryConfig] = useState<MovimentacoesRecoveryConfig>(() =>
+    getDefaultRecoveryConfig()
+  );
+  const [showRecoveryPanel, setShowRecoveryPanel] = useState<boolean>(false);
+  const [selectedTemplateStatus, setSelectedTemplateStatus] = useState<ReservationEventType>("CANCELADA");
+  const [savingConfig, setSavingConfig] = useState<boolean>(false);
+  const [configFeedback, setConfigFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [testingWebhook, setTestingWebhook] = useState<boolean>(false);
+  const [testWebhookResult, setTestWebhookResult] = useState<{
+    ok: boolean;
+    text: string;
+    payload?: any;
+  } | null>(null);
+  const [showTestPayload, setShowTestPayload] = useState<boolean>(false);
+  const messageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Seleção & disparo manual/em lote n8n
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDispatching, setBulkDispatching] = useState<boolean>(false);
+  const [bulkFeedback, setBulkFeedback] = useState<string>("");
+  const [rowDispatchState, setRowDispatchState] = useState<
+    Record<string, { state: "sending" | "ok" | "err"; msg?: string }>
+  >({});
 
   const buildParams = useCallback(
     (overridePage?: number) => {
@@ -208,7 +262,186 @@ export default function PainelMovimentacoesPage() {
 
   useEffect(() => {
     fetchEvents();
+    setSelectedIds([]);
   }, [fetchEvents]);
+
+  useEffect(() => {
+    fetch("/api/admin/movimentacoes/recovery-config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.config) {
+          setRecoveryConfig(mergeRecoveryConfig(data.config));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveRecoveryConfig = async () => {
+    setSavingConfig(true);
+    setConfigFeedback(null);
+    try {
+      const res = await fetch("/api/admin/movimentacoes/recovery-config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config: recoveryConfig }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erro HTTP ${res.status}`);
+      }
+      if (data.config) setRecoveryConfig(mergeRecoveryConfig(data.config));
+      setConfigFeedback({ type: "ok", text: "Mensagens e Webhook n8n salvos!" });
+    } catch (err: any) {
+      setConfigFeedback({ type: "err", text: err?.message || "Falha ao salvar configuração" });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setTestWebhookResult(null);
+    try {
+      const res = await fetch("/api/admin/movimentacoes/webhook-dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "TEST",
+          eventType: selectedTemplateStatus,
+          webhookUrl: recoveryConfig.webhookUrl,
+          webhookSecret: recoveryConfig.webhookSecret,
+          configOverride: recoveryConfig,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erro HTTP ${res.status}`);
+      }
+      setTestWebhookResult({
+        ok: Boolean(data.ok),
+        text: data.ok
+          ? `HTTP ${data.status} ${data.statusText || "OK"} — Payload (${data.usedRealSample ? "reserva real" : "exemplo"}) entregue ao n8n!`
+          : `Falha (${data.status ?? "rede"}): ${data.statusText || ""} ${data.responseSnippet || ""}`,
+        payload: data.payload,
+      });
+    } catch (err: any) {
+      setTestWebhookResult({
+        ok: false,
+        text: err?.message || "Erro ao testar webhook",
+      });
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
+  const handleDispatchSingle = async (ev: EventRow) => {
+    setRowDispatchState((prev) => ({ ...prev, [ev.id]: { state: "sending" } }));
+    try {
+      const res = await fetch("/api/admin/movimentacoes/webhook-dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "SINGLE",
+          eventId: ev.id,
+          configOverride: recoveryConfig,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || data.statusText || `HTTP ${res.status}`);
+      }
+      setRowDispatchState((prev) => ({
+        ...prev,
+        [ev.id]: { state: "ok", msg: "✓ Enviado p/ n8n" },
+      }));
+    } catch (err: any) {
+      setRowDispatchState((prev) => ({
+        ...prev,
+        [ev.id]: { state: "err", msg: err?.message || "Erro n8n" },
+      }));
+    }
+  };
+
+  const handleDispatchBulk = async () => {
+    if (selectedIds.length === 0 || bulkDispatching) return;
+    setBulkDispatching(true);
+    setBulkFeedback("");
+    try {
+      const res = await fetch("/api/admin/movimentacoes/webhook-dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "BULK",
+          eventIds: selectedIds,
+          configOverride: recoveryConfig,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setBulkFeedback(
+        `n8n: ${data.sent || 0} enviado(s) com sucesso${data.failed ? ` · ${data.failed} falha(s)` : ""}.`
+      );
+      if ((data.sent || 0) > 0 && !data.failed) {
+        setSelectedIds([]);
+      }
+    } catch (err: any) {
+      setBulkFeedback(`Erro ao disparar em lote: ${err?.message || "Erro desconhecido"}`);
+    } finally {
+      setBulkDispatching(false);
+    }
+  };
+
+  const insertVariableAtCursor = (token: string) => {
+    const el = messageTextareaRef.current;
+    const currentTpl = recoveryConfig.templates[selectedTemplateStatus];
+    const currentText = currentTpl?.message || "";
+    if (!el) {
+      setRecoveryConfig((prev) => ({
+        ...prev,
+        templates: {
+          ...prev.templates,
+          [selectedTemplateStatus]: {
+            ...prev.templates[selectedTemplateStatus],
+            message: `${currentText}${currentText && !currentText.endsWith(" ") ? " " : ""}${token}`,
+          },
+        },
+      }));
+      return;
+    }
+    const start = el.selectionStart ?? currentText.length;
+    const end = el.selectionEnd ?? currentText.length;
+    const nextText = currentText.slice(0, start) + token + currentText.slice(end);
+    setRecoveryConfig((prev) => ({
+      ...prev,
+      templates: {
+        ...prev.templates,
+        [selectedTemplateStatus]: {
+          ...prev.templates[selectedTemplateStatus],
+          message: nextText,
+        },
+      },
+    }));
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + token.length, start + token.length);
+    }, 0);
+  };
+
+  const toggleSelectAllPage = () => {
+    const pageIds = events.map((e) => e.id);
+    const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   useEffect(() => {
     setPage(1);
@@ -317,6 +550,22 @@ export default function PainelMovimentacoesPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowRecoveryPanel((v) => !v)}
+            className={`px-3.5 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+              recoveryConfig.webhookEnabled && recoveryConfig.webhookUrl
+                ? "bg-teal-900/50 hover:bg-teal-800/60 border-teal-500/60 text-teal-200"
+                : "bg-gray-800 hover:bg-gray-700 border-gray-600 text-gray-200"
+            }`}
+          >
+            <span>⚙️ Mensagens &amp; Webhook n8n</span>
+            {recoveryConfig.webhookEnabled && recoveryConfig.webhookUrl && (
+              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
+                Ativo
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={handleBackfill}
             disabled={backfilling}
             className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
@@ -343,6 +592,303 @@ export default function PainelMovimentacoesPage() {
           </button>
         </div>
       </div>
+
+      {/* Painel Configurável: Webhook n8n + Mensagens de Recuperação por Status */}
+      {showRecoveryPanel && (
+        <div className="bg-gray-900 border border-teal-700/50 rounded-xl p-4 md:p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-gray-800 pb-3">
+            <div>
+              <h2 className="text-base font-bold text-white">
+                Automação de Recuperação &amp; Webhook n8n
+              </h2>
+              <p className="text-xs text-gray-400 mt-0.5">
+                Configure a URL do webhook no n8n e valide/personalize a mensagem de recuperação de cada status.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {configFeedback && (
+                <span
+                  className={`text-xs font-medium ${
+                    configFeedback.type === "ok" ? "text-emerald-300" : "text-red-300"
+                  }`}
+                >
+                  {configFeedback.text}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveRecoveryConfig}
+                disabled={savingConfig}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                {savingConfig ? "Salvando..." : "Salvar Configurações"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRecoveryPanel(false)}
+                className="px-3 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-700 text-xs text-gray-300 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          {/* Bloco 1: Webhook n8n */}
+          <div className="bg-gray-950/70 border border-gray-800 rounded-xl p-4 space-y-3">
+            <div className="text-xs font-bold text-teal-300 uppercase tracking-wider">
+              1. Webhook n8n (envia todos os dados do cliente + reserva + valores + mensagem renderizada)
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] text-gray-400 mb-1">URL do Webhook n8n (POST JSON)</label>
+                <input
+                  type="url"
+                  value={recoveryConfig.webhookUrl}
+                  onChange={(e) =>
+                    setRecoveryConfig((prev) => ({ ...prev, webhookUrl: e.target.value }))
+                  }
+                  placeholder="https://seu-n8n.seudominio.com/webhook/europcar-movimentacoes"
+                  className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-400 mb-1">
+                  Segredo opcional (header X-Webhook-Secret)
+                </label>
+                <input
+                  type="text"
+                  value={recoveryConfig.webhookSecret}
+                  onChange={(e) =>
+                    setRecoveryConfig((prev) => ({ ...prev, webhookSecret: e.target.value }))
+                  }
+                  placeholder="Opcional — token de validação no n8n"
+                  className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-4 text-xs text-gray-200">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recoveryConfig.webhookEnabled}
+                    onChange={(e) =>
+                      setRecoveryConfig((prev) => ({ ...prev, webhookEnabled: e.target.checked }))
+                    }
+                    className="rounded border-gray-600 bg-gray-900 text-emerald-500"
+                  />
+                  <span>Webhook habilitado</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recoveryConfig.autoDispatchOnLiveEvents}
+                    onChange={(e) =>
+                      setRecoveryConfig((prev) => ({
+                        ...prev,
+                        autoDispatchOnLiveEvents: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-gray-600 bg-gray-900 text-emerald-500"
+                  />
+                  <span>
+                    Disparar automaticamente em tempo real quando acontecer novo evento (nos status ativos abaixo)
+                  </span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleTestWebhook}
+                disabled={testingWebhook || !recoveryConfig.webhookUrl.trim()}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
+              >
+                {testingWebhook ? "Testando n8n..." : "Testar Webhook n8n"}
+              </button>
+            </div>
+
+            {testWebhookResult && (
+              <div
+                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                  testWebhookResult.ok
+                    ? "bg-emerald-950/40 border-emerald-700/60 text-emerald-200"
+                    : "bg-red-950/40 border-red-700/60 text-red-200"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>{testWebhookResult.text}</span>
+                  {testWebhookResult.payload && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTestPayload((v) => !v)}
+                      className="underline text-[11px] cursor-pointer"
+                    >
+                      {showTestPayload ? "Ocultar JSON enviado" : "Ver JSON enviado ao n8n"}
+                    </button>
+                  )}
+                </div>
+                {showTestPayload && testWebhookResult.payload && (
+                  <pre className="bg-gray-950 border border-gray-800 rounded p-2.5 text-[10px] text-gray-300 overflow-x-auto max-h-64">
+                    {JSON.stringify(testWebhookResult.payload, null, 2)}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bloco 2: Mensagens de Recuperação por Status */}
+          <div className="bg-gray-950/70 border border-gray-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                2. Mensagem de Recuperação por Status (pré-preenchida para você validar)
+              </div>
+              <span className="text-[11px] text-gray-400">
+                Ponto verde = disparo automático n8n ativo · Todos alimentam o botão WhatsApp e o JSON do n8n
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_RESERVATION_EVENT_TYPES.map((stKey) => {
+                const tpl = recoveryConfig.templates[stKey];
+                const active = selectedTemplateStatus === stKey;
+                return (
+                  <button
+                    key={stKey}
+                    type="button"
+                    onClick={() => setSelectedTemplateStatus(stKey)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 transition ${
+                      active
+                        ? "bg-amber-600 border-amber-400 text-white"
+                        : "bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        tpl?.enabled ? "bg-emerald-400" : "bg-gray-600"
+                      }`}
+                    />
+                    <span>{tpl?.label || stKey}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const currentTpl = recoveryConfig.templates[selectedTemplateStatus];
+              const defaults = getDefaultRecoveryConfig();
+              const defaultTpl = defaults.templates[selectedTemplateStatus];
+              const previewEvent: RecoveryEventLike =
+                events.find((e) => e.eventType === selectedTemplateStatus) ||
+                events[0] ||
+                { ...SAMPLE_PREVIEW_EVENT, eventType: selectedTemplateStatus };
+              const previewText = renderRecoveryMessage(
+                currentTpl?.message || "",
+                previewEvent,
+                currentTpl?.label
+              );
+
+              return (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-gray-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(currentTpl?.enabled)}
+                          onChange={(e) =>
+                            setRecoveryConfig((prev) => ({
+                              ...prev,
+                              templates: {
+                                ...prev.templates,
+                                [selectedTemplateStatus]: {
+                                  ...prev.templates[selectedTemplateStatus],
+                                  enabled: e.target.checked,
+                                },
+                              },
+                            }))
+                          }
+                          className="rounded border-gray-600 bg-gray-900 text-emerald-500"
+                        />
+                        <span>
+                          Ativar disparo automático no n8n para <strong>{currentTpl?.label}</strong>
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRecoveryConfig((prev) => ({
+                            ...prev,
+                            templates: {
+                              ...prev.templates,
+                              [selectedTemplateStatus]: { ...defaultTpl },
+                            },
+                          }))
+                        }
+                        className="text-[11px] text-amber-300 hover:underline cursor-pointer"
+                      >
+                        Restaurar texto padrão
+                      </button>
+                    </div>
+
+                    <textarea
+                      ref={messageTextareaRef}
+                      rows={5}
+                      value={currentTpl?.message || ""}
+                      onChange={(e) =>
+                        setRecoveryConfig((prev) => ({
+                          ...prev,
+                          templates: {
+                            ...prev.templates,
+                            [selectedTemplateStatus]: {
+                              ...prev.templates[selectedTemplateStatus],
+                              message: e.target.value,
+                            },
+                          },
+                        }))
+                      }
+                      className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-xs text-white leading-relaxed"
+                    />
+
+                    <div>
+                      <div className="text-[11px] text-gray-400 mb-1">
+                        Clique em uma variável para inserir na mensagem:
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {RECOVERY_TEMPLATE_VARIABLES.map((v) => (
+                          <button
+                            key={v.token}
+                            type="button"
+                            title={v.description}
+                            onClick={() => insertVariableAtCursor(v.token)}
+                            className="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700 border border-gray-700 text-[10px] font-mono text-blue-300 cursor-pointer"
+                          >
+                            {v.token}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-gray-900 border border-gray-800 rounded-lg p-3.5 space-y-2">
+                    <div className="text-[11px] font-semibold text-emerald-300">
+                      Preview da mensagem ({previewEvent.resNumber ? `Reserva ${previewEvent.resNumber}` : "Exemplo"})
+                    </div>
+                    <div className="bg-emerald-950/25 border border-emerald-800/40 rounded-lg p-3 text-xs text-gray-100 whitespace-pre-wrap leading-relaxed">
+                      {previewText}
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      Essa mensagem vai pronta no campo <code>recovery.renderedMessage</code> e no link{" "}
+                      <code>customer.whatsappUrl</code> enviados para o n8n, além do botão WhatsApp ↗ da tabela.
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Cobertura / Backfill banner */}
       {coverage && (
@@ -560,12 +1106,53 @@ export default function PainelMovimentacoesPage() {
         </div>
       )}
 
+      {(selectedIds.length > 0 || bulkFeedback) && (
+        <div className="bg-teal-950/40 border border-teal-700/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-teal-100">
+            <span>
+              <strong>{selectedIds.length}</strong> movimentação(ões) selecionada(s) nesta página
+            </span>
+            {selectedIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleDispatchBulk}
+                  disabled={bulkDispatching}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                >
+                  {bulkDispatching
+                    ? "Disparando para n8n..."
+                    : `🚀 Disparar p/ n8n (${selectedIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-gray-300 hover:text-white underline cursor-pointer"
+                >
+                  Limpar seleção
+                </button>
+              </>
+            )}
+          </div>
+          {bulkFeedback && <div className="text-emerald-300 font-medium">{bulkFeedback}</div>}
+        </div>
+      )}
+
       {/* Tabela */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-gray-950 border-b border-gray-800 text-gray-400 uppercase tracking-wider text-[11px]">
+                <th className="py-3 px-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={events.length > 0 && events.every((e) => selectedIds.includes(e.id))}
+                    onChange={toggleSelectAllPage}
+                    title="Selecionar todos desta página para disparar ao n8n"
+                    className="rounded border-gray-600 bg-gray-900 text-teal-500 cursor-pointer"
+                  />
+                </th>
                 <th className="py-3 px-3">Data / Evento / Origem</th>
                 <th className="py-3 px-3">Reserva / Transição</th>
                 <th className="py-3 px-3">Cliente / Reativação</th>
@@ -578,13 +1165,13 @@ export default function PainelMovimentacoesPage() {
             <tbody className="divide-y divide-gray-800/80">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-gray-400">
+                  <td colSpan={8} className="py-12 text-center text-gray-400">
                     Carregando movimentações...
                   </td>
                 </tr>
               ) : events.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-gray-400">
+                  <td colSpan={8} className="py-12 text-center text-gray-400">
                     Nenhuma movimentação encontrada para os filtros selecionados.
                     {coverage && coverage.pendingBackfill > 0 && (
                       <div className="mt-2 text-amber-300">
@@ -599,10 +1186,20 @@ export default function PainelMovimentacoesPage() {
                     label: ev.eventType,
                     cls: "bg-gray-800 text-gray-300 border-gray-700",
                   };
-                  const waUrl = buildWhatsAppUrl(ev.customerPhone, ev.resNumber, ev.customerName);
+                  const waUrl = buildWhatsAppWithTemplate(ev, recoveryConfig);
+                  const rowDisp = rowDispatchState[ev.id];
+                  const isChecked = selectedIds.includes(ev.id);
 
                   return (
                     <tr key={ev.id} className="hover:bg-gray-800/40 align-top">
+                      <td className="py-3 px-3">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectRow(ev.id)}
+                          className="rounded border-gray-600 bg-gray-900 text-teal-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="font-mono text-[11px] text-gray-200">{ev.eventAtBrt}</div>
                         <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -653,12 +1250,37 @@ export default function PainelMovimentacoesPage() {
                               href={waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title="Abrir WhatsApp com a mensagem configurada deste status"
                               className="px-1.5 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold"
                             >
                               WhatsApp ↗
                             </a>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => handleDispatchSingle(ev)}
+                            disabled={rowDisp?.state === "sending"}
+                            title={rowDisp?.msg || "Enviar todos os dados deste evento para o webhook n8n"}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                              rowDisp?.state === "ok"
+                                ? "bg-teal-600/30 border-teal-400/50 text-teal-200"
+                                : rowDisp?.state === "err"
+                                  ? "bg-red-900/40 border-red-500/50 text-red-200"
+                                  : "bg-indigo-600/25 hover:bg-indigo-600/40 border-indigo-500/40 text-indigo-200"
+                            }`}
+                          >
+                            {rowDisp?.state === "sending"
+                              ? "Enviando..."
+                              : rowDisp?.state === "ok"
+                                ? "✓ n8n"
+                                : rowDisp?.state === "err"
+                                  ? "⚠ n8n"
+                                  : "n8n ↗"}
+                          </button>
                         </div>
+                        {rowDisp?.state === "err" && rowDisp.msg && (
+                          <div className="text-[10px] text-red-300 mt-0.5">{rowDisp.msg}</div>
+                        )}
                         {ev.customerDocument && (
                           <div className="text-[10px] text-gray-500 mt-0.5">Doc: {ev.customerDocument}</div>
                         )}

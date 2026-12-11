@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { AI_TOOLS_DEFINITIONS, executeAITool, type AIToolDefinition } from '@/lib/ai/aiTools';
 import { ADMIN_TOOL_NAMES, ADMIN_TOOLS_DEFINITIONS, executeAdminTool } from '@/lib/mcp/adminTools';
+import { MOVIMENTACOES_MCP_WRITE_TOOL_NAMES } from '@/lib/mcp/movimentacoesToolDefs';
 import { authenticateMcpToken, isMcpEnabled, type McpAuthContext } from '@/lib/mcp/tokens';
 import { getClientMeta, writeSecurityAudit } from '@/lib/security/twoFactor';
 import { sendSecurityAlertEmail } from '@/lib/security/twoFactorEmail';
@@ -16,6 +17,7 @@ export const MCP_WRITE_TOOLS = new Set([
   'alterar_markup',
   'alterar_status_cupom',
   'ativar_desativar_popup',
+  ...MOVIMENTACOES_MCP_WRITE_TOOL_NAMES,
 ]);
 
 export const ALL_MCP_TOOLS: AIToolDefinition[] = [...AI_TOOLS_DEFINITIONS, ...ADMIN_TOOLS_DEFINITIONS];
@@ -74,6 +76,10 @@ function summarizeArgs(args: Record<string, any>): Record<string, any> {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(args || {})) {
     if (k === 'confirmar') continue;
+    if (/secret|password|token|senha/i.test(k)) {
+      out[k] = v ? '[REDACTED]' : '';
+      continue;
+    }
     out[k] = typeof v === 'string' ? v.slice(0, 120) : Array.isArray(v) ? v.slice(0, 10) : v;
   }
   return out;

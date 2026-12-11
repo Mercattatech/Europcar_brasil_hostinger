@@ -2,6 +2,11 @@ import prisma from '@/lib/prisma';
 import type { AIToolDefinition } from '@/lib/ai/aiTools';
 import { CHECKOUT_POPUPS_BLOCK_KEY, getPopupScheduleStatus, type CheckoutPopupItem } from '@/lib/checkoutPopups';
 import { evaluateStoredTerms, TERMS_TYPES } from '@/lib/termsSecurity';
+import {
+  MOVIMENTACOES_MCP_TOOLS,
+  MOVIMENTACOES_MCP_TOOL_NAMES,
+  executeMovimentacoesMcpTool,
+} from '@/lib/mcp/movimentacoesTools';
 
 export interface AdminToolContext {
   actorEmail: string;
@@ -107,6 +112,7 @@ export const ADMIN_TOOLS_DEFINITIONS: AIToolDefinition[] = [
     description: 'Mostra se o site está em modo manutenção, o link de redirecionamento e a data de retorno.',
     inputSchema: { type: 'object', properties: {} },
   },
+  ...MOVIMENTACOES_MCP_TOOLS,
 ];
 
 export const ADMIN_TOOL_NAMES = new Set(ADMIN_TOOLS_DEFINITIONS.map((t) => t.name));
@@ -262,6 +268,9 @@ function pct(value: any, field: string): number | undefined {
 }
 
 export async function executeAdminTool(name: string, args: Record<string, any>, ctx: AdminToolContext): Promise<any> {
+  if (MOVIMENTACOES_MCP_TOOL_NAMES.has(name)) {
+    return executeMovimentacoesMcpTool(name, args, ctx);
+  }
   switch (name) {
     case 'consultar_markup': {
       return { markup: await readMarkup(), observacao: 'Valores em %. Países sem personalização seguem o GLOBAL.' };
