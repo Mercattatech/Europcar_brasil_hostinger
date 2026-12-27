@@ -145,6 +145,16 @@ export async function GET(req: Request) {
       const reservations = await prisma.localReservation.findMany({
          where,
          orderBy: { createdAt: 'desc' },
+         select: {
+            id: true,
+            resNumber: true,
+            merchantOrderId: true,
+            status: true,
+            operationalStatus: true,
+            amountInCents: true,
+            createdAt: true,
+            customerData: true,
+         },
       });
 
       let csv = "";
