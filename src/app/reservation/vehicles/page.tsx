@@ -11,6 +11,7 @@ import LoginModal from "@/components/auth/LoginModal";
 import { LanguageSelector, useLanguage } from "@/lib/i18n/LanguageContext";
 import { parsePayerList, type PayerSplit } from "@/lib/europcar/parsePayerList";
 import { computeEtoTotalWithMargin, extractMandatorySnowChainsFromInsurances, round2 } from "@/lib/europcar/paymentSplit";
+import { normalizeMarginCountry } from "@/lib/europcar/marginConfig";
 import { DEFAULT_POA_CID, SECONDARY_POA_CID } from "@/lib/europcar/xrsClient";
 import { resolveXrsFuelInfo, type FuelBadgeKind } from "@/lib/europcar/fuelLabel";
 import { calculateRentalDays, formatRentalDays } from "@/lib/europcar/rentalDuration";
@@ -1596,22 +1597,18 @@ function VehiclesContent() {
       .catch(() => {});
   }, []);
 
-  // Load ETO margin from admin panel
+  // Load ETO margin from admin panel (Mundo -> Corporativos -> 9 países corporativos)
   useEffect(() => {
     let cancelled = false;
-    const sUpper = (pickupStation || '').toUpperCase();
-    const cUpper = (stationCountry || '').toUpperCase();
-    const PT_PREFIXES = ['LIS', 'OPO', 'FAO', 'FNC', 'PXO', 'PDL', 'HOR', 'SMA', 'TER'];
-    const IT_PREFIXES = ['FCO', 'CIA', 'MXP', 'LIN', 'BGY', 'VCE', 'TSF', 'BLQ', 'FLR', 'PSA', 'NAP', 'PMO', 'CTA', 'VRN', 'CAG'];
-    let detectedCountry = cUpper;
-    if (!detectedCountry) {
-      if (PT_PREFIXES.some(p => sUpper.startsWith(p))) detectedCountry = 'PT';
-      else if (IT_PREFIXES.some(p => sUpper.startsWith(p))) detectedCountry = 'IT';
-    }
+    const detectedCountry = normalizeMarginCountry(stationCountry, pickupStation);
 
     const load = async (attempt: number) => {
       try {
-        const url = `/api/admin/margin${detectedCountry ? `?country=${encodeURIComponent(detectedCountry)}` : ''}`;
+        const params = new URLSearchParams();
+        if (detectedCountry) params.set('country', detectedCountry);
+        if (pickupStation) params.set('station', pickupStation);
+        const qs = params.toString();
+        const url = `/api/admin/margin${qs ? `?${qs}` : ''}`;
         const r = await fetch(url, { cache: 'no-store' });
         const d = await r.json();
         if (!r.ok || typeof d?.percent !== 'number') throw new Error('margin unavailable');

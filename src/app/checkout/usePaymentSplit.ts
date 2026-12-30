@@ -28,10 +28,17 @@ async function readMarkupPercent(booking: any): Promise<number> {
   const fromBooking = Number(booking?.etoMarginPercent);
   if (Number.isFinite(fromBooking)) return fromBooking;
   try {
-    const country = booking?.stationCountry ? `?country=${encodeURIComponent(booking.stationCountry)}` : '';
-    const r = await fetch(`/api/admin/margin${country}`, { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (booking?.stationCountry) params.set('country', String(booking.stationCountry));
+    if (booking?.pickupStation) params.set('station', String(booking.pickupStation));
+    const qs = params.toString();
+    const r = await fetch(`/api/admin/margin${qs ? `?${qs}` : ''}`, { cache: "no-store" });
     const d = await r.json();
-    if (r.ok && typeof d?.percent === "number") return d.percent;
+    if (r.ok && typeof d?.percent === "number") {
+      return isZeroExcessBooking(booking) && typeof d?.zeroExcessPercent === "number"
+        ? d.zeroExcessPercent
+        : d.percent;
+    }
   } catch { /* ignora */ }
   throw new Error("margem ETO indisponível");
 }

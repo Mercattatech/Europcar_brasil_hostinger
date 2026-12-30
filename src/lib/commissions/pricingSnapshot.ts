@@ -14,6 +14,11 @@
  */
 import prisma from '@/lib/prisma';
 import { ETO_CID_LIQUIDO, ETO_CID_INTERNACIONAL } from '@/lib/europcar/xrsClient';
+import {
+  ALL_MARGIN_KEYS,
+  parseMarginBlocksToMap,
+  resolveEffectiveMarginFromMap,
+} from '@/lib/europcar/marginConfig';
 
 export interface PricingSnapshot {
   netBRL: number;
@@ -39,25 +44,11 @@ export function isEtoContract(contractID: any): boolean {
 /** Markup (%) configurado no painel (/painel/margem). 0 se o banco estiver indisponível. */
 export async function readEtoMarkupPercent(contractID?: any, country?: string): Promise<number> {
   try {
-    const c = (country || '').toUpperCase().trim();
-    const isZeroExcess = contractID && String(contractID) === String(ETO_CID_INTERNACIONAL);
-
-    if (c === 'PT' || c === 'IT') {
-      const countryKey = isZeroExcess ? `eto_zero_excess_margin_percent_${c}` : `eto_margin_percent_${c}`;
-      const countryCfg = await prisma.contentBlock.findUnique({ where: { key: countryKey } });
-      const cp = countryCfg?.value_ptBR ? parseFloat(countryCfg.value_ptBR) : NaN;
-      if (!isNaN(cp) && cp >= 0) return cp;
-    }
-
-    // Proteção Premium (ETO Zero Excess, CID 56935495) tem markup próprio; sem valor salvo usa o geral.
-    if (isZeroExcess) {
-      const z = await prisma.contentBlock.findUnique({ where: { key: 'eto_zero_excess_margin_percent' } });
-      const zp = z?.value_ptBR ? parseFloat(z.value_ptBR) : NaN;
-      if (!isNaN(zp) && zp >= 0) return zp;
-    }
-    const cfg = await prisma.contentBlock.findUnique({ where: { key: 'eto_margin_percent' } });
-    const p = parseFloat(cfg?.value_ptBR || '0');
-    return isNaN(p) || p < 0 ? 0 : p;
+    const isZeroExcess = Boolean(contractID && String(contractID) === String(ETO_CID_INTERNACIONAL));
+    const blocks = await prisma.contentBlock.findMany({ where: { key: { in: ALL_MARGIN_KEYS } } });
+    const map = parseMarginBlocksToMap(blocks);
+    const resolved = resolveEffectiveMarginFromMap(map, country);
+    return isZeroExcess ? resolved.zeroExcessPercent : resolved.percent;
   } catch {
     return 0;
   }

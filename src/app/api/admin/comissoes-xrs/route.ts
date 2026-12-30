@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { checkAdmin } from '@/lib/checkAdmin';
 import { ensureXrsNetColumns } from '@/lib/commissions/ensureXrsNetColumns';
+import { ALL_MARGIN_KEYS, resolveEffectiveMarginFromMap } from '@/lib/europcar/marginConfig';
 import {
   getCachedCouponMap,
   getCachedMarginConfig,
@@ -734,12 +735,7 @@ export async function GET(request: Request) {
 
     const MARGIN_CONFIG_KEYS = [
       'COMMISSION_RATE',
-      'eto_margin_percent',
-      'eto_zero_excess_margin_percent',
-      'eto_margin_percent_PT',
-      'eto_margin_percent_IT',
-      'eto_zero_excess_margin_percent_PT',
-      'eto_zero_excess_margin_percent_IT',
+      ...ALL_MARGIN_KEYS,
     ];
 
     const cachedCouponMap = getCachedCouponMap();
@@ -777,18 +773,9 @@ export async function GET(request: Request) {
     const rate = Number.isFinite(parsedRateOverride) && parsedRateOverride >= 0 ? parsedRateOverride : savedRate;
 
     const resolveFallbackAdminMarkup = (isZeroExcessFlag: boolean, country: string | null): number | null => {
-      const c = (country || '').toUpperCase().trim();
-      if (c === 'PT' || c === 'IT') {
-        const ck = isZeroExcessFlag ? `eto_zero_excess_margin_percent_${c}` : `eto_margin_percent_${c}`;
-        if (cfgMap.has(ck)) return cfgMap.get(ck)!;
-      }
-      if (isZeroExcessFlag && cfgMap.has('eto_zero_excess_margin_percent')) {
-        return cfgMap.get('eto_zero_excess_margin_percent')!;
-      }
-      if (cfgMap.has('eto_margin_percent')) {
-        return cfgMap.get('eto_margin_percent')!;
-      }
-      return null;
+      if (cfgMap.size === 0) return null;
+      const resolved = resolveEffectiveMarginFromMap(cfgMap, country);
+      return isZeroExcessFlag ? resolved.zeroExcessPercent : resolved.percent;
     };
     let couponByRes = cachedCouponMap;
     if (!couponByRes) {
