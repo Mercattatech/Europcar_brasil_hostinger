@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = buildPageMetadata({
   title: 'Car Rental in Brazil for International Travelers | Europcar Brasil',
   description:
-    'Official Europcar Brasil booking portal in English. Rent a car at São Paulo Guarulhos (GRU), Rio de Janeiro Galeão (GIG) and major hubs using your passport.',
+    'Official Europcar Brasil booking portal in English. Rent a car at São Paulo Guarulhos (GRU) and major hubs using your passport.',
   path: '/en',
   locale: 'en',
   alternatesLanguages: {

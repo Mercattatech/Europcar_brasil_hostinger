@@ -238,44 +238,6 @@ export const SEED_DESTINATIONS: DestinationItem[] = [
     updatedAt: UPDATED_AT,
   },
   {
-    slug: 'rio-de-janeiro',
-    locale: 'pt-BR',
-    continent: 'América do Sul',
-    country: 'Brasil',
-    countryCode: 'BR',
-    region: 'Rio de Janeiro',
-    city: 'Rio de Janeiro',
-    iataCode: 'GIG',
-    stationCode: 'GIGT01',
-    stationName: 'Rio de Janeiro - Aeroporto do Galeão (GIGT01)',
-    currency: 'BRL',
-    isInternational: false,
-    h1: 'Aluguel de Carros no Rio de Janeiro — Aeroporto do Galeão (GIG)',
-    commercialIntro:
-      'Reserve seu veículo para o Rio de Janeiro com retirada pelo Aeroporto Internacional do Galeão (GIGT01) ou pontos disponíveis no sistema em tempo real.',
-    touristGuide:
-      'Explore a Zona Sul, Barra da Tijuca, Região dos Lagos (Búzios, Arraial do Cabo) e Serra Fluminense (Petrópolis e Teresópolis) com liberdade.',
-    pickupInfo: 'Consulte a estação GIGT01 na busca em tempo real para confirmar disponibilidade e horários.',
-    returnInfo: 'Devolução organizada conforme endereço e horário impressos no seu e-mail de confirmação.',
-    documentationInfo: 'CNH válida, documento oficial e cartão de crédito em nome do condutor principal.',
-    trafficRules: 'Observe faixas seletivas (BRS) na cidade e radares na Linha Vermelha e Ponte Rio–Niterói.',
-    tollsInfo: 'Pedágio na Ponte Rio–Niterói, Linha Amarela e Rodovia Rio–Teresópolis.',
-    parkingInfo: 'Prefira estacionamentos credenciados na orla e centros comerciais.',
-    vehicleCategories: ['Econômico', 'Compacto', 'Automático', 'SUV'],
-    faqs: [
-      {
-        question: 'Qual estação atende o Aeroporto do Galeão no sistema Europcar?',
-        answer: 'A referência oficial no Aeroporto Internacional do Galeão é GIGT01.',
-      },
-    ],
-    sources: [{ label: 'Unidade Galeão GIGT01', url: 'https://europcar.com.br/unidades/aeroporto-galeao-gigt01' }],
-    metaTitle: 'Aluguel de Carros no Rio de Janeiro (Galeão - GIG) | Europcar',
-    metaDescription:
-      'Alugue carro no Rio de Janeiro e Aeroporto do Galeão (GIGT01). Confira regras locais, documentação e cotação em tempo real Europcar.',
-    hreflangGroup: 'br-rio',
-    updatedAt: UPDATED_AT,
-  },
-  {
     slug: 'europa',
     locale: 'pt-BR',
     continent: 'Europa',
@@ -899,43 +861,6 @@ export const SEED_DESTINATIONS: DestinationItem[] = [
     hreflangGroup: 'br-sao-paulo',
     updatedAt: UPDATED_AT,
   },
-  {
-    slug: 'rio-de-janeiro',
-    locale: 'en',
-    continent: 'South America',
-    country: 'Brazil',
-    countryCode: 'BR',
-    region: 'Rio de Janeiro',
-    city: 'Rio de Janeiro',
-    iataCode: 'GIG',
-    stationCode: 'GIGT01',
-    stationName: 'Rio de Janeiro Galeão Airport (GIGT01)',
-    currency: 'BRL',
-    isInternational: false,
-    h1: 'Car Rental in Rio de Janeiro — Galeão International Airport (GIG)',
-    commercialIntro:
-      'Reserve your car for Rio de Janeiro with pickup via Galeão Airport (GIGT01) and clear rental protection information.',
-    touristGuide: 'Ideal for exploring Rio, Búzios, Paraty, and the mountain towns of Petrópolis.',
-    pickupInfo: 'Present your passport, physical license and main driver credit card.',
-    returnInfo: 'Return to GIGT01 following terminal car-rental signs.',
-    documentationInfo: 'Foreign travelers can book directly using a passport.',
-    trafficRules: 'Respect dedicated bus lanes (BRS) and expressway speed cameras.',
-    tollsInfo: 'Tolls apply on the Rio–Niterói Bridge and expressways.',
-    parkingInfo: 'Choose guarded garages when visiting beaches and attractions.',
-    vehicleCategories: ['Economy', 'Compact Automatic', 'SUV'],
-    faqs: [
-      {
-        question: 'Is a security deposit required at pickup?',
-        answer: 'Yes, a credit card pre-authorization in the main driver’s name is determined by the station according to vehicle group and protection package.',
-      },
-    ],
-    sources: [{ label: 'Galeão Station GIGT01', url: 'https://europcar.com.br/unidades/aeroporto-galeao-gigt01' }],
-    metaTitle: 'Car Rental in Rio de Janeiro (GIG Airport) | Europcar Brasil',
-    metaDescription:
-      'Rent a car in Rio de Janeiro at Galeão Airport (GIGT01) via Europcar Brasil with live availability and international passport checkout.',
-    hreflangGroup: 'br-rio',
-    updatedAt: UPDATED_AT,
-  },
   // ── Spanish Routes (/es/alquiler-de-autos/[slug]) ──────────────────────────
   {
     slug: 'brasil',
@@ -1007,43 +932,6 @@ export const SEED_DESTINATIONS: DestinationItem[] = [
     hreflangGroup: 'br-sao-paulo',
     updatedAt: UPDATED_AT,
   },
-  {
-    slug: 'rio-de-janeiro',
-    locale: 'es',
-    continent: 'América del Sur',
-    country: 'Brasil',
-    countryCode: 'BR',
-    region: 'Río de Janeiro',
-    city: 'Río de Janeiro',
-    iataCode: 'GIG',
-    stationCode: 'GIGT01',
-    stationName: 'Aeropuerto de Galeão (GIGT01)',
-    currency: 'BRL',
-    isInternational: false,
-    h1: 'Alquiler de Autos en Río de Janeiro — Aeropuerto de Galeão (GIG)',
-    commercialIntro:
-      'Alquila un auto en Río de Janeiro con retiro en el Aeropuerto Internacional de Galeão (GIGT01) y condiciones claras de cobertura.',
-    touristGuide: 'Ideal para recorrer Río, Búzios, Arraial do Cabo y Paraty.',
-    pickupInfo: 'Presenta pasaporte, licencia física vigente y tarjeta de crédito del conductor.',
-    returnInfo: 'Devolución en GIGT01 siguiendo la señalización del terminal.',
-    documentationInfo: 'Reserva disponible con pasaporte extranjero sin necesidad de CPF.',
-    trafficRules: 'Respeta carriles exclusivos de autobuses y cámaras de velocidad.',
-    tollsInfo: 'Peaje en el Puente Río–Niterói y vías rápidas.',
-    parkingInfo: 'Utiliza estacionamientos privados en zonas turísticas.',
-    vehicleCategories: ['Económico', 'Compacto Automático', 'SUV'],
-    faqs: [
-      {
-        question: '¿Qué documentos solicitan al retirar en Río?',
-        answer: 'Pasaporte vigente, licencia de conducir física del país de origen y tarjeta de crédito a nombre del titular.',
-      },
-    ],
-    sources: [{ label: 'Estación Galeão GIGT01', url: 'https://europcar.com.br/unidades/aeroporto-galeao-gigt01' }],
-    metaTitle: 'Alquiler de Autos en Río de Janeiro (Galeão - GIG) | Europcar',
-    metaDescription:
-      'Alquila tu auto en Río de Janeiro (Galeão GIGT01) directamente con Europcar Brasil. Reserva con pasaporte y cotización en tiempo real.',
-    hreflangGroup: 'br-rio',
-    updatedAt: UPDATED_AT,
-  },
 ];
 
 export const SEED_STATIONS: StationItem[] = [
@@ -1078,39 +966,6 @@ export const SEED_STATIONS: StationItem[] = [
     metaTitle: 'Europcar Aeroporto de Guarulhos (GRUT01) | Unidade Oficial',
     metaDescription:
       'Endereço, orientações de retirada e devolução da unidade Europcar no Aeroporto de Guarulhos (GRUT01). Faça sua cotação em tempo real.',
-    updatedAt: UPDATED_AT,
-  },
-  {
-    slug: 'aeroporto-galeao-gigt01',
-    locale: 'pt-BR',
-    stationCode: 'GIGT01',
-    name: 'Europcar — Aeroporto Internacional do Galeão (GIGT01)',
-    address: 'Av. Vinte de Janeiro, s/nº — Terminal 2',
-    city: 'Rio de Janeiro',
-    state: 'RJ',
-    postalCode: '21941-900',
-    country: 'BR',
-    phone: '+55 (11) 5542-0500',
-    openingHours: [
-      {
-        dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-        opens: '07:00',
-        closes: '23:00',
-        label: 'Horários sujeitos à confirmação no motor de reservas em tempo real',
-      },
-    ],
-    latitude: -22.8099,
-    longitude: -43.2505,
-    services: ['Retirada Aeroporto', 'Atendimento Internacional', 'Proteções Opcionais'],
-    pickupInfo:
-      'Estação localizada no Terminal 2 do Galeão. Informe o número do voo no checkout para acompanhamento operacional.',
-    returnInfo:
-      'Siga as placas de retorno de locadoras na chegada ao Terminal 2 para inspeção de encerramento.',
-    parkingInfo: 'Área operacional aeroportuária para entrega e recebimento dos veículos.',
-    accessibilityInfo: 'Terminal com piso tátil, rampas e elevadores.',
-    metaTitle: 'Europcar Aeroporto do Galeão Rio de Janeiro (GIGT01) | Unidade',
-    metaDescription:
-      'Confira endereço, serviços e orientações de retirada na unidade Europcar Aeroporto do Galeão (GIGT01) no Rio de Janeiro.',
     updatedAt: UPDATED_AT,
   },
 ];
@@ -1177,7 +1032,7 @@ export const SEED_GEO_ARTICLES: GeoArticleItem[] = [
     summary:
       'Tudo o que você precisa saber antes de retirar um veículo no Brasil, incluindo regras para estrangeiros sem CPF e opções de pagamento.',
     contentParagraphs: [
-      'A busca por disponibilidade no Brasil consulta em tempo real as estações oficiais como Guarulhos (GRUT01) e Galeão (GIGT01). As opções de pagamento disponíveis — pré-pagamento no site ou pagamento direto no balcão — variam conforme a tarifa elegível exibida na etapa de escolha do veículo.',
+      'A busca por disponibilidade no Brasil consulta em tempo real as estações oficiais ativas, como Guarulhos (GRUT01). As opções de pagamento disponíveis — pré-pagamento no site ou pagamento direto no balcão — variam conforme a tarifa elegível exibida na etapa de escolha do veículo.',
       'Estrangeiros visitando o Brasil conseguem concluir a reserva selecionando a opção Passaporte no checkout (com pagamento por cartão de crédito ou balcão quando aplicável), sem exigir CPF brasileiro.',
     ],
     faqs: [
@@ -1187,7 +1042,7 @@ export const SEED_GEO_ARTICLES: GeoArticleItem[] = [
       },
     ],
     sources: [{ label: 'Termos Gerais de Locação Brasil', url: 'https://europcar.com.br/termos/locacao' }],
-    relatedDestinations: ['brasil', 'sao-paulo', 'guarulhos', 'rio-de-janeiro'],
+    relatedDestinations: ['brasil', 'sao-paulo', 'guarulhos'],
     ctaLabel: 'Ver destinos no Brasil',
     ctaHref: '/aluguel-de-carros/brasil',
     authorName: 'Equipe Editorial Europcar Brasil',
@@ -1305,7 +1160,7 @@ export const SEED_GEO_ARTICLES: GeoArticleItem[] = [
     category: 'Aeroportos',
     title: 'Dicas para retirar seu carro em aeroportos no Brasil e exterior sem imprevistos',
     directAnswer:
-      'Para agilizar a retirada em aeroportos como Guarulhos (GRUT01), Galeão (GIGT01), Lisboa (LIST01), Milão Linate (LINT01) e Paris Orly (ORYT01), informe o número do voo no checkout, leve os documentos físicos originais no nome do condutor principal e respeite os horários locais de atendimento da unidade.',
+      'Para agilizar a retirada em aeroportos como Guarulhos (GRUT01), Lisboa (LIST01), Milão Linate (LINT01) e Paris Orly (ORYT01), informe o número do voo no checkout, leve os documentos físicos originais no nome do condutor principal e respeite os horários locais de atendimento da unidade.',
     summary:
       'Checklist pré-embarque de aeroporto: código do voo, conferência de avarias na vistoria, combustível e endereço de devolução.',
     contentParagraphs: [
@@ -1318,14 +1173,14 @@ export const SEED_GEO_ARTICLES: GeoArticleItem[] = [
       },
     ],
     sources: [{ label: 'Unidades Oficiais Europcar Brasil', url: 'https://europcar.com.br/unidades' }],
-    relatedDestinations: ['aeroporto-guarulhos', 'rio-de-janeiro', 'lisboa', 'milao', 'paris'],
+    relatedDestinations: ['aeroporto-guarulhos', 'lisboa', 'milao', 'paris'],
     ctaLabel: 'Ver unidades aeroportuárias',
     ctaHref: '/unidades',
     authorName: 'Equipe Editorial Europcar Brasil',
     reviewerName: 'Operações Aeroportuárias Europcar Brasil',
     metaTitle: 'Como Retirar Carro em Aeroportos no Brasil e Exterior | Europcar',
     metaDescription:
-      'Checklist prático para retirada e devolução em aeroportos (GRU, GIG, Lisboa, Milão, Paris): voo, vistoria, combustível e tolerância.',
+      'Checklist prático para retirada e devolução em aeroportos (GRU, Lisboa, Milão, Paris): voo, vistoria, combustível e tolerância.',
     publishedAt: UPDATED_AT,
     updatedAt: UPDATED_AT,
   },
@@ -1384,7 +1239,7 @@ export const SEED_GEO_ARTICLES: GeoArticleItem[] = [
       },
     ],
     sources: [{ label: 'Aluguel para Empresas', url: 'https://europcar.com.br/aluguel-para-empresas' }],
-    relatedDestinations: ['sao-paulo', 'rio-de-janeiro', 'europa'],
+    relatedDestinations: ['sao-paulo', 'europa'],
     ctaLabel: 'Conhecer soluções corporativas',
     ctaHref: '/aluguel-para-empresas',
     authorName: 'Equipe Comercial Europcar Brasil',
@@ -1409,11 +1264,5 @@ export const HREFLANG_MAP: Record<string, Record<string, string>> = {
     en: '/en/car-rental/sao-paulo',
     es: '/es/alquiler-de-autos/sao-paulo',
     'x-default': '/aluguel-de-carros/sao-paulo',
-  },
-  'br-rio': {
-    'pt-BR': '/aluguel-de-carros/rio-de-janeiro',
-    en: '/en/car-rental/rio-de-janeiro',
-    es: '/es/alquiler-de-autos/rio-de-janeiro',
-    'x-default': '/aluguel-de-carros/rio-de-janeiro',
   },
 };

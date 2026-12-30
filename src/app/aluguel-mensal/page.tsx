@@ -68,7 +68,7 @@ export default function AluguelMensalPage() {
           <div className="bg-white rounded-2xl border border-gray-200 p-6 shadow-sm">
             <h2 className="font-black text-gray-900 mb-2">Brasil e Exterior</h2>
             <p className="text-sm text-gray-600">
-              Cobertura aeroportuária em Guarulhos (GRUT01), Galeão (GIGT01) e mais de 140 países da rede Europcar.
+              Cobertura aeroportuária em Guarulhos (GRUT01) e mais de 140 países da rede Europcar.
             </p>
           </div>
           <div className="bg-white rounded-2xl border border-gray-200 p-6 shadow-sm">

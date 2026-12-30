@@ -102,26 +102,144 @@ function mapDbDestination(row: any): DestinationItem {
   };
 }
 
+function mapDbStation(row: any): StationItem {
+  return {
+    slug: row.slug,
+    locale: 'pt-BR',
+    stationCode: row.stationCode,
+    name: row.name,
+    address: row.address,
+    city: row.city,
+    state: row.state || '',
+    postalCode: row.postalCode || undefined,
+    country: row.country,
+    phone: row.phone,
+    openingHours: Array.isArray(row.openingHoursJson) ? (row.openingHoursJson as any) : [],
+    latitude: row.latitude || 0,
+    longitude: row.longitude || 0,
+    services: Array.isArray(row.servicesJson) ? (row.servicesJson as any) : [],
+    pickupInfo: row.pickupInfo || '',
+    returnInfo: row.returnInfo || '',
+    parkingInfo: row.parkingInfo || '',
+    accessibilityInfo: row.accessibilityInfo || '',
+    metaTitle: row.metaTitle,
+    metaDescription: row.metaDescription,
+    updatedAt: (row.updatedAt || new Date()).toISOString(),
+  };
+}
+
+/**
+ * Mescla SEED_DESTINATIONS com TODOS os registros do banco (incluindo ARCHIVED/DRAFT/indexable=false).
+ * Se um registro existe no banco com status !== 'PUBLISHED' ou indexable === false,
+ * ele REMOVE a entrada correspondente do seed (nunca ressuscita página desativada manualmente).
+ */
+export function mergePublishedDestinations(
+  seed: DestinationItem[],
+  allDbRows: any[],
+  locale?: 'pt-BR' | 'en' | 'es'
+): DestinationItem[] {
+  const filteredSeed = locale ? seed.filter((d) => d.locale === locale) : seed;
+  const merged = new Map<string, DestinationItem>();
+  for (const s of filteredSeed) merged.set(`${s.locale}:${s.slug}`, s);
+
+  for (const r of allDbRows) {
+    if (locale && r.locale !== locale) continue;
+    const key = `${r.locale}:${r.slug}`;
+    if (r.status === 'PUBLISHED' && r.indexable !== false) {
+      merged.set(key, mapDbDestination(r));
+    } else {
+      merged.delete(key);
+    }
+  }
+  return Array.from(merged.values());
+}
+
+/**
+ * Mescla SEED_STATIONS com TODOS os registros do banco (incluindo ARCHIVED/DRAFT/indexable=false).
+ * Se um registro existe no banco desativado, remove o item correspondente do seed para retornar 404.
+ */
+export function mergePublishedStations(
+  seed: StationItem[],
+  allDbRows: any[]
+): StationItem[] {
+  const merged = new Map<string, StationItem>();
+  for (const s of seed) merged.set(s.slug, s);
+
+  for (const r of allDbRows) {
+    if (r.status === 'PUBLISHED' && r.indexable !== false) {
+      merged.set(r.slug, mapDbStation(r));
+    } else {
+      merged.delete(r.slug);
+    }
+  }
+  return Array.from(merged.values());
+}
+
+export interface AdminDestinationItem extends DestinationItem {
+  id?: string;
+  status: string;
+  indexable: boolean;
+  source: 'DB' | 'SEED';
+  isSeed: boolean;
+}
+
+export interface AdminStationItem extends StationItem {
+  id?: string;
+  status: string;
+  indexable: boolean;
+  source: 'DB' | 'SEED';
+  isSeed: boolean;
+}
+
 export async function listPublishedDestinations(locale?: 'pt-BR' | 'en' | 'es'): Promise<DestinationItem[]> {
   const seed = locale ? SEED_DESTINATIONS.filter((d) => d.locale === locale) : SEED_DESTINATIONS;
   try {
     const dbRows = await prisma.seoDestination.findMany({
-      where: {
-        status: 'PUBLISHED',
-        indexable: true,
-        ...(locale ? { locale } : {}),
-      },
+      ...(locale ? { where: { locale } } : {}),
       orderBy: { slug: 'asc' },
     });
     if (dbRows.length === 0) return seed;
-
-    const merged = new Map<string, DestinationItem>();
-    for (const s of seed) merged.set(`${s.locale}:${s.slug}`, s);
-    for (const r of dbRows) merged.set(`${r.locale}:${r.slug}`, mapDbDestination(r));
-    return Array.from(merged.values());
+    return mergePublishedDestinations(SEED_DESTINATIONS, dbRows, locale);
   } catch {
     return seed;
   }
+}
+
+export async function listAllAdminDestinations(): Promise<AdminDestinationItem[]> {
+  const merged = new Map<string, AdminDestinationItem>();
+  const seedKeys = new Set<string>();
+  for (const s of SEED_DESTINATIONS) {
+    const key = `${s.locale}:${s.slug}`;
+    seedKeys.add(key);
+    merged.set(key, {
+      ...s,
+      status: 'PUBLISHED',
+      indexable: true,
+      source: 'SEED',
+      isSeed: true,
+    });
+  }
+  try {
+    const dbRows = await prisma.seoDestination.findMany({
+      orderBy: [{ locale: 'asc' }, { slug: 'asc' }],
+    });
+    for (const r of dbRows) {
+      const key = `${r.locale}:${r.slug}`;
+      merged.set(key, {
+        ...mapDbDestination(r),
+        id: r.id,
+        status: r.status || 'PUBLISHED',
+        indexable: r.indexable !== false,
+        source: 'DB',
+        isSeed: seedKeys.has(key),
+      });
+    }
+  } catch {
+    // fallback to seed list
+  }
+  return Array.from(merged.values()).sort((a, b) =>
+    `${a.locale}:${a.slug}`.localeCompare(`${b.locale}:${b.slug}`)
+  );
 }
 
 export async function getPublishedDestination(
@@ -132,11 +250,14 @@ export async function getPublishedDestination(
     const dbRow = await prisma.seoDestination.findUnique({
       where: { locale_slug: { locale, slug } },
     });
-    if (dbRow && dbRow.status === 'PUBLISHED') {
-      return mapDbDestination(dbRow);
+    if (dbRow) {
+      if (dbRow.status === 'PUBLISHED') {
+        return mapDbDestination(dbRow);
+      }
+      return null;
     }
   } catch {
-    // fallback to seed catalog
+    // fallback to seed catalog only if DB query fails
   }
   return SEED_DESTINATIONS.find((d) => d.locale === locale && d.slug === slug) || null;
 }
@@ -144,47 +265,63 @@ export async function getPublishedDestination(
 export async function listPublishedStations(): Promise<StationItem[]> {
   try {
     const dbRows = await prisma.seoStation.findMany({
-      where: { status: 'PUBLISHED', indexable: true },
       orderBy: { name: 'asc' },
     });
     if (dbRows.length === 0) return SEED_STATIONS;
-
-    const merged = new Map<string, StationItem>();
-    for (const s of SEED_STATIONS) merged.set(s.slug, s);
-    for (const r of dbRows) {
-      merged.set(r.slug, {
-        slug: r.slug,
-        locale: 'pt-BR',
-        stationCode: r.stationCode,
-        name: r.name,
-        address: r.address,
-        city: r.city,
-        state: r.state || '',
-        postalCode: r.postalCode || undefined,
-        country: r.country,
-        phone: r.phone,
-        openingHours: Array.isArray(r.openingHoursJson) ? (r.openingHoursJson as any) : [],
-        latitude: r.latitude || 0,
-        longitude: r.longitude || 0,
-        services: Array.isArray(r.servicesJson) ? (r.servicesJson as any) : [],
-        pickupInfo: r.pickupInfo || '',
-        returnInfo: r.returnInfo || '',
-        parkingInfo: r.parkingInfo || '',
-        accessibilityInfo: r.accessibilityInfo || '',
-        metaTitle: r.metaTitle,
-        metaDescription: r.metaDescription,
-        updatedAt: r.updatedAt.toISOString(),
-      });
-    }
-    return Array.from(merged.values());
+    return mergePublishedStations(SEED_STATIONS, dbRows);
   } catch {
     return SEED_STATIONS;
   }
 }
 
+export async function listAllAdminStations(): Promise<AdminStationItem[]> {
+  const merged = new Map<string, AdminStationItem>();
+  const seedSlugs = new Set<string>();
+  for (const s of SEED_STATIONS) {
+    seedSlugs.add(s.slug);
+    merged.set(s.slug, {
+      ...s,
+      status: 'PUBLISHED',
+      indexable: true,
+      source: 'SEED',
+      isSeed: true,
+    });
+  }
+  try {
+    const dbRows = await prisma.seoStation.findMany({
+      orderBy: { name: 'asc' },
+    });
+    for (const r of dbRows) {
+      merged.set(r.slug, {
+        ...mapDbStation(r),
+        id: r.id,
+        status: r.status || 'PUBLISHED',
+        indexable: r.indexable !== false,
+        source: 'DB',
+        isSeed: seedSlugs.has(r.slug),
+      });
+    }
+  } catch {
+    // fallback to seed list
+  }
+  return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function getPublishedStation(slug: string): Promise<StationItem | null> {
-  const all = await listPublishedStations();
-  return all.find((s) => s.slug === slug) || null;
+  try {
+    const dbRow = await prisma.seoStation.findUnique({
+      where: { locale_slug: { locale: 'pt-BR', slug } },
+    });
+    if (dbRow) {
+      if (dbRow.status === 'PUBLISHED') {
+        return mapDbStation(dbRow);
+      }
+      return null;
+    }
+  } catch {
+    // fallback to seed catalog only if DB query fails
+  }
+  return SEED_STATIONS.find((s) => s.slug === slug) || null;
 }
 
 export async function listPublishedArticles(): Promise<GeoArticleItem[]> {

@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = buildPageMetadata({
   title: 'Alquiler de Autos en Brasil para Turistas Hispanos | Europcar Brasil',
   description:
-    'Portal oficial de Europcar Brasil en español. Reserva tu auto en São Paulo Guarulhos (GRU), Río de Janeiro Galeão (GIG) y destinos turísticos usando pasaporte.',
+    'Portal oficial de Europcar Brasil en español. Reserva tu auto en São Paulo Guarulhos (GRU) y destinos turísticos usando pasaporte.',
   path: '/es',
   locale: 'es',
   alternatesLanguages: {

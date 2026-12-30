@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = buildPageMetadata({
   title: 'Unidades Oficiais Europcar Brasil — Endereços e Aeroportos',
   description:
-    'Consulte endereços, telefones, códigos oficiais de estação e orientações de retirada nas unidades Europcar Brasil (Guarulhos GRUT01 e Galeão GIGT01).',
+    'Consulte endereços, telefones, códigos oficiais de estação e orientações de retirada nas unidades ativas da Europcar Brasil.',
   path: '/unidades',
 });
 

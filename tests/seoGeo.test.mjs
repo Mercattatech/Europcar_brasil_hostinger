@@ -49,6 +49,10 @@ import {
   SEED_STATIONS,
 } from '../src/lib/seo/catalog.ts';
 import { evaluateSeoHealth } from '../src/lib/seo/auditEngine.ts';
+import {
+  mergePublishedDestinations,
+  mergePublishedStations,
+} from '../src/lib/seo/repository.ts';
 
 test('SEO Config: indexabilidade protege todas as rotas privadas/transacionais e libera públicas', () => {
   const privateRoutes = [
@@ -286,4 +290,56 @@ test('Open Graph & Twitter Cards: imagem institucional explícita, override segu
   }
   assert.equal(width, 1200);
   assert.equal(height, 630);
+});
+
+test('Lojas ativas: GIGT01/Galeão e Rio de Janeiro removidos do seed e overrides ARCHIVED suprimem seed', () => {
+  // Seed não contém mais Galeão (GIGT01) nem páginas de rio-de-janeiro sem loja
+  assert.equal(
+    SEED_STATIONS.some((s) => s.stationCode === 'GIGT01' || s.slug === 'aeroporto-galeao-gigt01'),
+    false,
+    'SEED_STATIONS não deve conter GIGT01 / aeroporto-galeao-gigt01'
+  );
+  assert.equal(
+    SEED_DESTINATIONS.some((d) => d.slug === 'rio-de-janeiro' || d.stationCode === 'GIGT01'),
+    false,
+    'SEED_DESTINATIONS não deve conter rio-de-janeiro / GIGT01'
+  );
+  assert.equal('br-rio' in HREFLANG_MAP, false, 'HREFLANG_MAP não deve conter br-rio');
+
+  // mergePublishedStations remove seed quando banco tem ARCHIVED/DRAFT/indexable=false e adiciona nova PUBLISHED
+  const mergedStations = mergePublishedStations(SEED_STATIONS, [
+    { slug: 'aeroporto-guarulhos-grut01', status: 'ARCHIVED', indexable: false },
+    {
+      slug: 'aeroporto-viracopos-vcpt01',
+      stationCode: 'VCPT01',
+      name: 'Europcar Viracopos (VCPT01)',
+      address: 'Rod. Santos Dumont',
+      city: 'Campinas',
+      state: 'SP',
+      country: 'BR',
+      phone: '+55 (11) 5542-0500',
+      metaTitle: 'VCPT01',
+      metaDescription: 'VCPT01',
+      status: 'PUBLISHED',
+      indexable: true,
+      updatedAt: new Date(),
+    },
+  ]);
+  assert.equal(mergedStations.some((s) => s.slug === 'aeroporto-guarulhos-grut01'), false);
+  assert.equal(mergedStations.some((s) => s.slug === 'aeroporto-viracopos-vcpt01'), true);
+
+  // mergePublishedDestinations remove destino do seed quando banco marca ARCHIVED ou indexable=false
+  const mergedDests = mergePublishedDestinations(
+    SEED_DESTINATIONS,
+    [
+      { locale: 'pt-BR', slug: 'sao-paulo', status: 'ARCHIVED', indexable: false },
+      { locale: 'pt-BR', slug: 'guarulhos', status: 'DRAFT', indexable: true },
+      { locale: 'pt-BR', slug: 'lisboa', status: 'PUBLISHED', indexable: false },
+    ],
+    'pt-BR'
+  );
+  assert.equal(mergedDests.some((d) => d.slug === 'sao-paulo'), false);
+  assert.equal(mergedDests.some((d) => d.slug === 'guarulhos'), false);
+  assert.equal(mergedDests.some((d) => d.slug === 'lisboa'), false);
+  assert.equal(mergedDests.some((d) => d.slug === 'porto'), true);
 });
